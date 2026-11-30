@@ -101,3 +101,37 @@ def nesterov_accelerated_gradient(x0, fun, alpha, beta, epsilon, max_iter) :
         y_all.append(y)
         g_all.append(normg)
     return x_all, y_all, g_all, i
+
+
+def operator_extrapolation(x0, fun, alpha, beta, phi, epsilon, max_iter) : 
+    #Set current x to initial x
+    x = x0
+    x_previous = x0
+
+    #Compute the gradient using fun (mode = 2)
+    gradient = fun(x, 2)
+    gradient_previous = fun(x_previous, 2)
+    #Calculate the norm of the gradient
+    normg = np.linalg.norm(gradient)
+
+    #Initialize the vectors to be output
+    x_all = [x0]
+    g_all = [normg]
+    i = 0
+    
+    #Run until we have performed all iterations or found a point with sufficiently small norm
+    while normg > epsilon and i < max_iter:
+        #Gradient descent update
+        x_new = x - alpha * ((1 + phi) * gradient - phi * gradient_previous) + beta * (x - x_previous)
+        x_previous = x
+        x = x_new
+        i += 1
+
+        #Compute gradient at new point
+        gradient = fun(x, 2)
+        normg = np.linalg.norm(gradient)
+
+        #Record the new point for output
+        x_all.append(x)
+        g_all.append(normg)
+    return x_all, g_all, i
