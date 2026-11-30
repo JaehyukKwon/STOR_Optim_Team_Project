@@ -1,0 +1,264 @@
+function PALMER2C(action::String,args::Union{Any}...)
+# 
+#%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+# 
+# 
+#    Problem : PALMER2C
+#    *********
+# 
+#    A linear least squares problem
+#    arising from chemical kinetics.
+# 
+#    model: H-N=C=O TZVP + MP2
+#    fitting Y to A0 + A2 X**2 + A4 X**4 + A6 X**6 + A8 X**8 +
+#                 A10 X**10 + A12 X**12 + A14 X**14
+# 
+#    Source:
+#    M. Palmer, Edinburgh, private communication.
+# 
+#    SIF input: Nick Gould, 1990.
+# 
+#    classification = "C-CQUR2-RN-8-0"
+# 
+#    Number of data points
+# 
+# 
+#%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+#   Translated to Julia by S2MPJ version 31 X 2025
+#%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+    name = "PALMER2C"
+    if ( !isdefined(@__MODULE__, :s2mpj_ii) )
+        error( "Please include(\"s2mpjlib.jl\") using \"s2mpjlib.jl\" from the S2MPJ distribution before calling PALMER2C.")
+    end
+
+    if action == "setup"
+        pb           = PB(name)
+        pbm          = PBM(name)
+        nargin       = length(args)
+        pbm.call     = getfield( Main, Symbol( name ) )
+
+        #%%%%%%%%%%%%%%%%%%%  PREAMBLE %%%%%%%%%%%%%%%%%%%%
+        v_  = Dict{String,Float64}();
+        ix_ = Dict{String,Int}();
+        ig_ = Dict{String,Int}();
+        v_["M"] = 23
+        v_["1"] = 1
+        v_["X1"] = -1.745329
+        v_["X2"] = -1.570796
+        v_["X3"] = -1.396263
+        v_["X4"] = -1.221730
+        v_["X5"] = -1.047198
+        v_["X6"] = -0.937187
+        v_["X7"] = -0.872665
+        v_["X8"] = -0.698132
+        v_["X9"] = -0.523599
+        v_["X10"] = -0.349066
+        v_["X11"] = -0.174533
+        v_["X12"] = 0.0
+        v_["X13"] = 0.174533
+        v_["X14"] = 0.349066
+        v_["X15"] = 0.523599
+        v_["X16"] = 0.698132
+        v_["X17"] = 0.872665
+        v_["X18"] = 0.937187
+        v_["X19"] = 1.047198
+        v_["X20"] = 1.221730
+        v_["X21"] = 1.396263
+        v_["X22"] = 1.570796
+        v_["X23"] = 1.745329
+        v_["Y1"] = 72.676767
+        v_["Y2"] = 40.149455
+        v_["Y3"] = 18.8548
+        v_["Y4"] = 6.4762
+        v_["Y5"] = 0.8596
+        v_["Y6"] = 0.00000
+        v_["Y7"] = 0.2730
+        v_["Y8"] = 3.2043
+        v_["Y9"] = 8.1080
+        v_["Y10"] = 13.4291
+        v_["Y11"] = 17.7149
+        v_["Y12"] = 19.4529
+        v_["Y13"] = 17.7149
+        v_["Y14"] = 13.4291
+        v_["Y15"] = 8.1080
+        v_["Y16"] = 3.2053
+        v_["Y17"] = 0.2730
+        v_["Y18"] = 0.00000
+        v_["Y19"] = 0.8596
+        v_["Y20"] = 6.4762
+        v_["Y21"] = 18.8548
+        v_["Y22"] = 40.149455
+        v_["Y23"] = 72.676767
+        #%%%%%%%%%%%%%%%%%%%  VARIABLES %%%%%%%%%%%%%%%%%%%%
+        pb.xscale = Float64[]
+        intvars = Int64[]
+        binvars = Int64[]
+        irA   = Int64[]
+        icA   = Int64[]
+        valA  = Float64[]
+        iv,ix_,_ = s2mpj_ii("A0",ix_)
+        arrset(pb.xnames,iv,"A0")
+        iv,ix_,_ = s2mpj_ii("A2",ix_)
+        arrset(pb.xnames,iv,"A2")
+        iv,ix_,_ = s2mpj_ii("A4",ix_)
+        arrset(pb.xnames,iv,"A4")
+        iv,ix_,_ = s2mpj_ii("A6",ix_)
+        arrset(pb.xnames,iv,"A6")
+        iv,ix_,_ = s2mpj_ii("A8",ix_)
+        arrset(pb.xnames,iv,"A8")
+        iv,ix_,_ = s2mpj_ii("A10",ix_)
+        arrset(pb.xnames,iv,"A10")
+        iv,ix_,_ = s2mpj_ii("A12",ix_)
+        arrset(pb.xnames,iv,"A12")
+        iv,ix_,_ = s2mpj_ii("A14",ix_)
+        arrset(pb.xnames,iv,"A14")
+        #%%%%%%%%%%%%%%%%%%  DATA GROUPS %%%%%%%%%%%%%%%%%%%
+        gtype = String[]
+        for I = Int64(v_["1"]):Int64(v_["M"])
+            v_["XSQR"] = v_["X"*string(I)]*v_["X"*string(I)]
+            v_["XQUART"] = v_["XSQR"]*v_["XSQR"]
+            v_["X**6"] = v_["XSQR"]*v_["XQUART"]
+            v_["X**8"] = v_["XSQR"]*v_["X**6"]
+            v_["X**10"] = v_["XSQR"]*v_["X**8"]
+            v_["X**12"] = v_["XSQR"]*v_["X**10"]
+            v_["X**14"] = v_["XSQR"]*v_["X**12"]
+            ig,ig_,_ = s2mpj_ii("O"*string(I),ig_)
+            arrset(gtype,ig,"<>")
+            push!(irA,ig)
+            push!(icA,ix_["A0"])
+            push!(valA,Float64(1.0))
+            push!(irA,ig)
+            push!(icA,ix_["A2"])
+            push!(valA,Float64(v_["XSQR"]))
+            push!(irA,ig)
+            push!(icA,ix_["A4"])
+            push!(valA,Float64(v_["XQUART"]))
+            push!(irA,ig)
+            push!(icA,ix_["A6"])
+            push!(valA,Float64(v_["X**6"]))
+            push!(irA,ig)
+            push!(icA,ix_["A8"])
+            push!(valA,Float64(v_["X**8"]))
+            push!(irA,ig)
+            push!(icA,ix_["A10"])
+            push!(valA,Float64(v_["X**10"]))
+            push!(irA,ig)
+            push!(icA,ix_["A12"])
+            push!(valA,Float64(v_["X**12"]))
+            push!(irA,ig)
+            push!(icA,ix_["A14"])
+            push!(valA,Float64(v_["X**14"]))
+        end
+        #%%%%%%%%%%%%%% GLOBAL DIMENSIONS %%%%%%%%%%%%%%%%%
+        pb.n   = length(ix_)
+        ngrp   = length(ig_)
+        pbm.objgrps = collect(1:ngrp)
+        pb.m        = 0
+        #%%%%%%%%%%%%%%%%%% CONSTANTS %%%%%%%%%%%%%%%%%%%%%
+        pbm.gconst = zeros(Float64,ngrp)
+        for I = Int64(v_["1"]):Int64(v_["M"])
+            pbm.gconst[ig_["O"*string(I)]] = Float64(v_["Y"*string(I)])
+        end
+        #%%%%%%%%%%%%%%%%%%%%  BOUNDS %%%%%%%%%%%%%%%%%%%%%
+        pb.xlower = zeros(Float64,pb.n)
+        pb.xupper =    fill(Inf,pb.n)
+        pb.xlower[ix_["A0"]] = -Inf
+        pb.xupper[ix_["A0"]] = +Inf
+        pb.xlower[ix_["A2"]] = -Inf
+        pb.xupper[ix_["A2"]] = +Inf
+        pb.xlower[ix_["A4"]] = -Inf
+        pb.xupper[ix_["A4"]] = +Inf
+        pb.xlower[ix_["A6"]] = -Inf
+        pb.xupper[ix_["A6"]] = +Inf
+        pb.xlower[ix_["A8"]] = -Inf
+        pb.xupper[ix_["A8"]] = +Inf
+        pb.xlower[ix_["A10"]] = -Inf
+        pb.xupper[ix_["A10"]] = +Inf
+        pb.xlower[ix_["A12"]] = -Inf
+        pb.xupper[ix_["A12"]] = +Inf
+        pb.xlower[ix_["A14"]] = -Inf
+        pb.xupper[ix_["A14"]] = +Inf
+        #%%%%%%%%%%%%%%%%%% START POINT %%%%%%%%%%%%%%%%%%
+        pb.x0 = fill(Float64(1.0),pb.n)
+        #%%%%%%%%%%%%%%%%%%%%% GRFTYPE %%%%%%%%%%%%%%%%%%%%
+        igt_ = Dict{String,Int}()
+        it,igt_,_ = s2mpj_ii("gL2",igt_)
+        #%%%%%%%%%%%%%%%%%%% GROUP USES %%%%%%%%%%%%%%%%%%%
+        for ig in 1:ngrp
+            arrset(pbm.grelt,ig,Int64[])
+        end
+        nlc = Int64[]
+        for I = Int64(v_["1"]):Int64(v_["M"])
+            ig = ig_["O"*string(I)]
+            arrset(pbm.grftype,ig,"gL2")
+        end
+        #%%%%%%%%%%%%%%%%%% OBJECT BOUNDS %%%%%%%%%%%%%%%%%
+#    Least square problems are bounded below by zero
+        pb.objlower = 0.0
+#    Solution
+# LO SOLTN               1.4368886D-02
+        #%%%%%%%% BUILD THE SPARSE MATRICES %%%%%%%%%%%%%%%
+        pbm.A = sparse(irA,icA,valA,ngrp,pb.n)
+        #%%%%%%%% DEFAULT FOR MISSING SECTION(S) %%%%%%%%%%
+        #%%%%% RETURN VALUES FROM THE SETUP ACTION %%%%%%%%
+        pb.pbclass = "C-CQUR2-RN-8-0"
+        pbm.objderlvl = 2
+        pb.objderlvl = pbm.objderlvl;
+        return pb, pbm
+
+# ********************
+#  SET UP THE GROUPS *
+#  ROUTINE           *
+# ********************
+
+    #%%%%%%%%%%%%%%%%% NONLINEAR GROUPS  %%%%%%%%%%%%%%%
+
+    elseif action == "gL2"
+
+        GVAR_   = args[1]
+        igr_    = args[2]
+        nargout = args[3]
+        pbm     = args[4]
+        f_= GVAR_*GVAR_
+        if nargout>1
+            g_ = GVAR_+GVAR_
+            if nargout>2
+                H_ = zeros(Float64,1,1)
+                H_ = 2.0
+            end
+        end
+        if nargout == 1
+            return f_
+        elseif nargout == 2
+            return f_,g_
+        elseif nargout == 3
+            return f_,g_,H_
+        end
+
+    #%%%%%%%%%%%%%%% THE MAIN ACTIONS %%%%%%%%%%%%%%%
+
+    elseif action in  ["fx","fgx","fgHx","cx","cJx","cJHx","cIx","cIJx","cIJHx","cIJxv","fHxv",
+                       "cJxv","cJtxv","cIJtxv","Lxy","Lgxy","LgHxy","LIxy","LIgxy","LIgHxy",
+                       "LHxyv","LIHxyv"]
+
+        pbm = args[1]
+        if pbm.name == name
+            pbm.has_globs = [0,0]
+            return s2mpj_eval(action,args...)
+        else
+            println("ERROR: please run "*name*" with action = setup")
+            return ntuple(i->undef,args[end])
+        end
+
+    else
+        println("ERROR: action "*action*" unavailable for problem "*name*".jl")
+        return ntuple(i->undef,args[end])
+    end
+
+end
+
+#%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+#%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+#%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
