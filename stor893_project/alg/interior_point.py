@@ -2,7 +2,70 @@
 
 import numpy as np
 from scipy.sparse import issparse
+from scipy.linalg import ldl, solve_triangular
 from alg.common import budget_left, counts_snapshot
+
+def newton_step(W, g, cE, AE, cI, AI, s, y, z, mu, gamma=1e-8):
+    """Primal-dual step of (19.12) with the modification (19.25), solved in reduced form.
+
+    Eliminating p_s = A_I p_x + (c_I - s) and p_z = -(z - mu/s) - Sigma p_s from (19.12) leaves
+        [ W + delta I + A_I^T Sigma A_I    A_E^T    ] [  p_x ]   [ -r_d - A_I^T (z - mu/s + Sigma (c_I - s)) ]
+        [ A_E                              -gamma I ] [ -p_y ] = [ -c_E                                     ]
+    with Sigma = S^{-1} Z (19.13) positive definite. By Sylvester's law of inertia the full matrix
+    has inertia (n + m_I, m_E + m_I, 0)  (19.24)  exactly when this one has inertia (n, m_E, 0), so
+    the same delta loop applies, on a system of size n + m_E instead of n + m_E + 2 m_I.
+    The inertia is read from an LDL^T factorization (N&W Sec. 3.4), which is also used for the solve.
+    Returns px, ps, py, pz, delta, sigma (= diag of Sigma)."""
+    n, mE = W.shape[0], AE.shape[0]
+    sigma = z / s
+    r_d = g - AE.T @ y - AI.T @ z
+    H = W + AI.T @ (sigma[:, None] * AI)
+    rhs = np.concatenate([-(r_d + AI.T @ (z - mu / s + sigma * (cI - s))), -cE])
+    delta = 0.0
+    while True:
+        K = np.block([[H + delta * np.eye(n), AE.T], [AE, -gamma * np.eye(mE)]])
+        lu, d, perm = ldl(K, lower=True)
+        ev = _block_diag_eigs(d)
+        if np.sum(ev > 0) == n and np.sum(ev < 0) == mE:
+            break
+        delta = 1e-4 if delta == 0.0 else 10 * delta
+        if delta > 1e40:
+            raise np.linalg.LinAlgError("inertia correction failed")
+    # solve K u = rhs with K = L D L^T (L[perm] is unit lower triangular)
+    L = lu[perm]
+    w = solve_triangular(L, rhs[perm], lower=True, unit_diagonal=True)
+    w = _block_diag_solve(d, w)
+    u = np.empty_like(rhs)
+    u[perm] = solve_triangular(L.T, w, lower=False, unit_diagonal=True)
+    px, py = u[:n], -u[n:]
+    ps = AI @ px + cI - s
+    pz = -(z - mu / s) - sigma * ps
+    return px, ps, py, pz, delta, sigma
+
+
+def _block_diag_eigs(d):
+    """Eigenvalues of the block-diagonal D from scipy.linalg.ldl (1x1 and 2x2 blocks)."""
+    ev, i, N = [], 0, d.shape[0]
+    while i < N:
+        if i + 1 < N and d[i + 1, i] != 0.0:
+            ev += list(np.linalg.eigvalsh(d[i:i + 2, i:i + 2])); i += 2
+        else:
+            ev.append(d[i, i]); i += 1
+    return np.array(ev)
+
+
+def _block_diag_solve(d, b):
+    """Solve D x = b for the block-diagonal D (1x1 and 2x2 blocks) from scipy.linalg.ldl.
+    D is in the same (column) order as lu[perm], so it is used unpermuted."""
+    Dp = d
+    x, i, N = np.empty_like(b), 0, len(b)
+    while i < N:
+        if i + 1 < N and Dp[i + 1, i] != 0.0:
+            x[i:i + 2] = np.linalg.solve(Dp[i:i + 2, i:i + 2], b[i:i + 2]); i += 2
+        else:
+            x[i] = b[i] / Dp[i, i]; i += 1
+    return x
+
 
 # Primal-dual line search interior point method (Algorithm 19.2 of Numerical Optimization)
 #     min f(x)  s.t.  cl <= c(x) <= cu,  xl <= x <= xu
@@ -98,25 +161,8 @@ def interior_point_merit(prob, x0, s0=None,
                 W = prob.fgHx(x.reshape(-1, 1))[2]
             W = W.toarray() if issparse(W) else np.asarray(W, dtype=float)
 
-            # Primal-dual system (19.12), Sigma = S^{-1} Z (19.13), with modification (19.25):
-            # increase delta until the inertia is (n + m_I, m_E + m_I, 0)  (19.24)
-            Sigma = np.diag(z / s)
-            I_I, O = np.eye(m_I), np.zeros
-            gamma = 1e-8                               # guards against rank-deficient A_E
-            rhs = -np.concatenate([g - AE.T @ y - AI.T @ z, z - mu / s, cE, cI - s])
-            delta = 0.0
-            while True:
-                KKT = np.block([[W + delta * iden, O((n, m_I)), AE.T,              AI.T],
-                                [O((m_I, n)),      Sigma,       O((m_I, m_E)),     -I_I],
-                                [AE,               O((m_E, m_I)), -gamma * np.eye(m_E), O((m_E, m_I))],
-                                [AI,               -I_I,        O((m_I, m_E)),     O((m_I, m_I))]])
-                ev = np.linalg.eigvalsh(KKT)
-                if np.sum(ev > 0) == n + m_I and np.sum(ev < 0) == m_E + m_I:
-                    break
-                delta = 1e-4 if delta == 0.0 else 10 * delta
-            sol = np.linalg.solve(KKT, rhs)            # unknowns (p_x, p_s, -p_y, -p_z)
-            px, ps = sol[:n], sol[n:n + m_I]
-            py, pz = -sol[n + m_I:n + m_I + m_E], -sol[n + m_I + m_E:]
+            # Primal-dual step (19.12) with inertia correction (19.25), see newton_step
+            px, ps, py, pz, delta, Sdiag = newton_step(W, g, cE, AE, cI, AI, s, y, z, mu)
 
             # Maximum step lengths (19.9)
             alpha_s, alpha_z = max_step(s, ps), max_step(z, pz)
@@ -127,7 +173,7 @@ def interior_point_merit(prob, x0, s0=None,
             viol = np.linalg.norm(cE) + np.linalg.norm(cI - s)
             Dbarrier = g @ px - mu * np.sum(ps / s)
             # Penalty update (18.36): choose nu so that p is a descent direction of phi
-            curv = px @ (W + delta * iden) @ px + ps @ (Sigma @ ps)
+            curv = px @ (W + delta * iden) @ px + ps @ (Sdiag * ps)
             if viol > 0:
                 nu = max(nu, 1.5 * (Dbarrier + 0.5 * max(curv, 0.0)) / ((1 - rho) * viol))
             phi0 = phi(f, cE, cI, s)
@@ -257,25 +303,8 @@ def interior_point_filter(prob, x0, s0=None,
                 W = prob.fgHx(x.reshape(-1, 1))[2]
             W = W.toarray() if issparse(W) else np.asarray(W, dtype=float)
 
-            # Primal-dual system (19.12), Sigma = S^{-1} Z (19.13), with modification (19.25):
-            # increase delta until the inertia is (n + m_I, m_E + m_I, 0)  (19.24)
-            Sigma = np.diag(z / s)
-            I_I, O = np.eye(m_I), np.zeros
-            gamma = 1e-8                               # guards against rank-deficient A_E
-            rhs = -np.concatenate([g - AE.T @ y - AI.T @ z, z - mu / s, cE, cI - s])
-            delta = 0.0
-            while True:
-                KKT = np.block([[W + delta * iden, O((n, m_I)), AE.T,              AI.T],
-                                [O((m_I, n)),      Sigma,       O((m_I, m_E)),     -I_I],
-                                [AE,               O((m_E, m_I)), -gamma * np.eye(m_E), O((m_E, m_I))],
-                                [AI,               -I_I,        O((m_I, m_E)),     O((m_I, m_I))]])
-                ev = np.linalg.eigvalsh(KKT)
-                if np.sum(ev > 0) == n + m_I and np.sum(ev < 0) == m_E + m_I:
-                    break
-                delta = 1e-4 if delta == 0.0 else 10 * delta
-            sol = np.linalg.solve(KKT, rhs)            # unknowns (p_x, p_s, -p_y, -p_z)
-            px, ps = sol[:n], sol[n:n + m_I]
-            py, pz = -sol[n + m_I:n + m_I + m_E], -sol[n + m_I + m_E:]
+            # Primal-dual step (19.12) with inertia correction (19.25), see newton_step
+            px, ps, py, pz, delta, Sdiag = newton_step(W, g, cE, AE, cI, AI, s, y, z, mu)
 
             # Maximum step lengths (19.9)
             alpha_s, alpha_z = max_step(s, ps), max_step(z, pz)

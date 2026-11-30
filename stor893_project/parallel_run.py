@@ -90,6 +90,9 @@ def main():
     methods = list(dict.fromkeys(m for _, _, m in jobs))
     os.makedirs(rargs.outdir, exist_ok=True)
     os.makedirs(args.logdir, exist_ok=True)
+    rx.save_config(rargs, os.path.join(rargs.outdir, "run_config.json"),
+                   {"n_jobs": len(jobs), "workers": args.workers, "job_timeout": args.job_timeout,
+                    "forwarded": " ".join(forwarded)})
     print(f"{len(jobs)} jobs, {args.workers} workers, timeout {args.job_timeout:.0f}s per job", flush=True)
 
     t0, done = time.time(), 0

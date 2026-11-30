@@ -19,7 +19,11 @@ alg/
                             bound-constrained AL with slacks (17.50), L-BFGS-B subproblems
   sqp.py                    Byrd-Omojokun TR-SQP (Alg. 18.4); trust-region IQP SQP
   interior_point.py         primal-dual IPM (Alg. 19.2): merit (19.26) and filter line search
-problem_lists/              equalityprobs.txt, equalityboundsprobs.txt, inequalityprobs.txt
+  toy_problems.py           generated QPs with controlled conditioning kappa and constraint ratio m/n
+analysis/analyze.py         tables, performance profiles and step-size figures from a results folder
+tools/select_problems.py    picks a balanced subset of the problem lists (size, families, m/n) -> selected_<set>.txt
+problem_lists/              equalityprobs.txt, equalityboundsprobs.txt, inequalityprobs.txt,
+                            toyprobs.txt (144 generated problems: 3 kinds x 4 ratios x 4 kappas x 3 seeds)
 tests/
   mockprobs.py              5 Hock-Schittkowski problems in S2MPJ format (no S2MPJ needed)
   test_solvers.py           runs every solver on them and checks the optimal values
@@ -66,7 +70,10 @@ CPU seconds are measured inside each process, so they are not distorted by the p
 | `ipm_filter` | primal-dual IPM, filter line search | all |
 | `sqp`, `ipm`, `all` | shortcuts: `sqp_bo` on `eq` and `sqp_iqp` otherwise; both IPMs; everything | |
 
-`--sets` is any of `eq` (equalities), `eqbound` (equalities + bounds), `ineq` (general inequalities), or `all`.
+`--sets` is any of `eq` (equalities), `eqbound` (equalities + bounds), `ineq` (general inequalities),
+`all` (= the three CUTEst lists), or `toy` (generated problems, see `alg/toy_problems.py`).
+`--store_x` also saves every iterate (`*_iterates.npz`), needed for distance-to-solution plots.
+Every run writes its full option set to `results/run_config.json`.
 Defaults follow the project: tolerance 1e-6, 1e4 iterations, 1e5 gradient evaluations.
 
 ## Output (in `results/`)
@@ -91,6 +98,44 @@ Every solver returns a dict with `x, f, success, status, iterations, history` (p
 `inner_history` for qp/al, `E` = final KKT error for IPM and IQP SQP). With `store_x=True` the
 qp/al/IPM histories also keep the iterates, for distance-to-solution plots.
 
+## Choosing the problems
+
+The lists are alphabetical, so `--nprobs N` (the first N) is not a representative sample.
+`tools/select_problems.py` (needs S2MPJ) loads every listed problem once, records n, m and the
+constraint types in `problem_lists/problem_info.csv`, and writes `problem_lists/selected_<set>.txt`:
+small enough for the dense IPM (`--max_n`, `--max_nm`), at most `--per_family` problems per name
+family (HS, BT, LUKVLE, ...), spread over few / some / many constraints (m/n), plus `--include`.
+
+```bash
+python tools/select_problems.py --per_set 20                     # once; prints the chosen problems
+python parallel_run.py -- --sets all --problems "@problem_lists/selected_{set}.txt" --methods all --store_x --outdir results_E1
+```
+
+## Analysis
+
+```bash
+pip install pandas matplotlib tabulate
+python analysis/analyze.py results --trace MARATOS,HS71
+```
+
+Writes to `results/analysis/`: `results_table.md` (Table: Summary of Results: iterations /
+function evals / gradient evals / CPU s per problem and method), `method_summary.csv`,
+`steps.csv` (every step attempt of every run), performance profiles (gradient evals, CPU),
+`step_ecdf.png`, `rejections.png`, `step_vs_ratio.png`, `local_rate.png` (needs `--store_x`),
+`toy_kappa.png` (toy set) and `trace_<problem>.png`.
+
+## Experiment plan
+
+| # | purpose | command (options after `--` for `parallel_run.py`) |
+|---|---|---|
+| E1 | main comparison: results table, performance profiles, step distributions | `--sets all --nprobs 1000 --methods all --store_x` |
+| E2 | rejections near a solution (Maratos effect) | `--sets eq --problems MARATOS --methods all --store_x`, then `--trace MARATOS` |
+| E3 | conditioning and constraint ratio (controlled) | `--sets toy --nprobs 1000 --methods all --store_x` |
+| E4 | sensitivity of the step to one parameter, e.g. TR radius | E1 subset with `--delta0 0.1` / `1` / `10`, each into its own `--outdir` |
+| E5 | inner solver effect on qp/al steps | `--methods qp,al --inner cauchy` vs `--inner cg` |
+
+Use a separate `--outdir` per experiment: `analyze.py` treats one folder as one experiment.
+
 ## Design notes
 
 * **Constraint handling.** QP and AL write every constraint as `c_E(x) = 0`, `c_I(x) >= 0`, with
@@ -101,8 +146,9 @@ qp/al/IPM histories also keep the iterates, for distance-to-solution plots.
 * **IQP SQP.** SLSQP solves the QP; its active set is then polished with one exact equality-constrained
   QP solve. Inconsistent linearizations are relaxed (N&W 18.5), rejected steps get a second-order
   correction (Maratos effect), and BFGS uses the Lagrangian gradient (18.13).
-* **IPM.** Dense linear algebra; the inertia of the KKT matrix (19.25) is checked with an
-  eigendecomposition, which is fine for n + m up to a few hundred. The filter version stops with
+* **IPM.** The primal-dual system (19.12) is solved in reduced form (p_s, p_z eliminated; same
+  inertia condition by Sylvester's law), with an LDL^T factorization giving both the inertia
+  (19.24)-(19.25) and the solve. Dense, size n + m_E; identical iterates to the full system. The filter version stops with
   `line_search_failure` where a full filter method would start feasibility restoration.
 
 ## Known limitations

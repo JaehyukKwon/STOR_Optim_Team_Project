@@ -100,7 +100,7 @@ def projected_cg(g, B, A, v, Delta, tol=1e-8, max_iter=None):
 
 # Byrd-Omojokun Trust-Region SQP (equality constraints, no finite bounds)
 def byrdomojokun_sqp(prob, x0=None, epsilon=1e-6, eta=0.1, gamma=0.5, Delta0=1.0, mu0=1.0,
-                     max_iter=500, verbose=True, max_grad_evals=None):
+                     max_iter=500, verbose=True, max_grad_evals=None, store_x=False):
     xl, xu, cl, cu = read_bounds(prob)
     if np.any(np.isfinite(xl)) or np.any(np.isfinite(xu)) or np.any(np.abs(cu - cl) > 1e-10):
         raise ValueError("byrdomojokun_sqp handles equality constraints only (no inequalities, no bounds)")
@@ -162,6 +162,11 @@ def byrdomojokun_sqp(prob, x0=None, epsilon=1e-6, eta=0.1, gamma=0.5, Delta0=1.0
                         'p_norm': np.linalg.norm(pk), 'step_norm': np.linalg.norm(pk) if accepted else 0.0,
                         'delta': Delta_old, 'delta_new': Delta, 'penalty': mu, 'rho': rho,
                         'accepted': accepted, 'grad_evals': grad_evals(prob)})
+        if store_x:
+            history[-1]['x'] = x.copy()
+        if Delta <= 1e-12:                             # trust region collapsed: no further progress possible
+            status = "small_trust_region"
+            break
 
     if status != "optimal":
         fk = get_fg_val(prob, x)
@@ -294,7 +299,7 @@ def eqp_refine(gk, Bk, Ak, ck, cL, cU, lo, hi, p, x_lo, x_hi, act_tol=1e-6, feas
 # - l2 merit function phi = f + mu ||violation||, penalty update as (18.35)
 # - stops when the KKT error (stationarity, feasibility, complementarity) <= tol
 def IQP_SQP(prob, Delta0=1.0, Delta_max=100.0, mu0=10.0, eta=0.1, gamma=0.5, tol=1e-6, maxit=500,
-            qp_maxit=200, use_soc=True, verbose=True, max_grad_evals=None):
+            qp_maxit=200, use_soc=True, verbose=True, max_grad_evals=None, store_x=False):
     x = vec(prob.x0)
     n, m = len(x), prob.m
     xL, xU, cL, cU = read_bounds(prob)
@@ -305,7 +310,7 @@ def IQP_SQP(prob, Delta0=1.0, Delta_max=100.0, mu0=10.0, eta=0.1, gamma=0.5, tol
     lam = None                                        # multipliers from the last QP
     pending = None                                    # (s, g_old, A_old) for the BFGS update
     history = []
-    status, kkt = "max_iter", np.inf
+    status, kkt, zero_steps = "max_iter", np.inf, 0
     for k in range(maxit):
         if budget_left(prob, max_grad_evals) <= 0:
             status = "max_grad_evals"
@@ -394,11 +399,17 @@ def IQP_SQP(prob, Delta0=1.0, Delta_max=100.0, mu0=10.0, eta=0.1, gamma=0.5, tol
                         "rho": rho, "delta": Delta_old, "delta_new": Delta, "mu": mu,
                         "accepted": accepted, "qp_success": bool(qp_result.success),
                         "relaxed": relaxed, "soc": soc, "grad_evals": grad_evals(prob)})
+        if store_x:
+            history[-1]["x"] = x.copy()
         if verbose:
             print(f"Iter {k:4d} | f = {fk:.8e} | KKT = {kkt:.3e} | ||c_viol|| = {initial_constraint:.3e} | "
                   f"||p|| = {np.linalg.norm(pk):.3e} | rho = {rho:.3e} | Delta = {Delta:.3e} | Accepted = {accepted}")
         if Delta <= 1e-12:
             status = "small_trust_region"
+            break
+        zero_steps = zero_steps + 1 if np.linalg.norm(pk) == 0.0 else 0
+        if zero_steps >= 5:                            # the QP keeps returning p = 0 without reaching the tolerance
+            status = "stalled"
             break
     return {"x": x, "f": get_fg_val(prob, x), "success": status == "optimal", "status": status,
             "iterations": len(history), "E": kkt, "multipliers": lam, "history": history}

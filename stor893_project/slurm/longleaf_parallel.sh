@@ -25,4 +25,4 @@ export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1   # each job u
 
 # Options after "--" go to run_experiments.py; --job_timeout is per (problem, method) job, in seconds.
 python parallel_run.py --workers "$SLURM_CPUS_PER_TASK" --job_timeout 3600 -- \
-    --sets all --nprobs 10 --methods all --outdir results
+    --sets all --nprobs 10 --methods all --store_x --outdir results
