@@ -75,15 +75,19 @@ def _block_diag_solve(d, b):
 # the step that led to it:
 #   alpha_s_max   largest step allowed by the fraction to the boundary rule (19.9)
 #   alpha_s       accepted primal step length;  alpha_z: dual step length
-#   n_backtrack   number of rejected trial steps; rejections: list of (alpha, reason) with
+#   n_backtrack   number of rejected trial steps; rejections: list of (alpha, reason, theta, value) with
 #                 reason 'nonfinite' (log s undefined / overflow), 'armijo' (merit or f-type test),
-#                 'filter' (dominated by the filter), 'insufficient' (h-type test, filter only)
+#                 'filter' (dominated by the filter), 'insufficient' (h-type test, filter only);
+#                 theta = constraint violation at the trial point, value = merit (merit version) or
+#                 barrier objective phi (filter version) there
+#   E_before, theta_before, merit_before / phi_before: the same quantities at x_k, before the step
+#   kkt           E(x,s,y,z;0) at the new point (= E);  viol_inf: max violation of the original constraints
 #   p_norm        ||p_x||;  step_norm: ||x_{k+1} - x_k|| = alpha_s ||p_x||
 #   delta         inertia correction (19.25);  n_f, n_grad, ...: cumulative evaluations (CountingProblem)
 #   x             new iterate (only if store_x=True)
 def interior_point_merit(prob, x0, s0=None,
                          mu0=1.0, sigma=0.2, eta=1e-4, tau=0.995, nu0=1.0, rho=0.1,
-                         eps_tol=1e-6, maxit=10000, max_grad_evals=None, store_x=False, verbose=True):
+                         eps_tol=1e-6, maxit=10000, max_grad_evals=100000, store_x=False, verbose=True):
     n, m = prob.n, prob.m
 
     xl = np.array(prob.xlower, dtype=float).reshape(-1); xl[xl <= -1e19] = -np.inf
@@ -180,14 +184,18 @@ def interior_point_merit(prob, x0, s0=None,
             Dphi = Dbarrier - nu * viol
 
             # Backtracking: phi(x + a p_x, s + a p_s) <= phi(x,s) + eta * a * Dphi   (19.27)
-            accepted, alpha_max, rejections = False, alpha_s, []   # rejections: (alpha, reason)
+            before = {"E_before": float(E(0)), "theta_before": float(viol), "merit_before": float(phi0)}
+            accepted, alpha_max, rejections = False, alpha_s, []   # rejections: (alpha, reason, theta, merit)
             for _ in range(60):
                 ft, cEt, cIt = evaluate(x + alpha_s * px, derivatives=False)
-                phit = phi(ft, cEt, cIt, s + alpha_s * ps)
+                st = s + alpha_s * ps
+                phit = phi(ft, cEt, cIt, st)
                 if np.isfinite(phit) and phit <= phi0 + eta * alpha_s * Dphi:
                     accepted = True
                     break
-                rejections.append((float(alpha_s), 'nonfinite' if not np.isfinite(phit) else 'armijo'))
+                theta_t = float(np.linalg.norm(cEt) + np.linalg.norm(cIt - st))
+                rejections.append((float(alpha_s), 'nonfinite' if not np.isfinite(phit) else 'armijo',
+                                   theta_t, float(phit)))
                 alpha_s *= 0.5
             if not accepted:
                 status = "line_search_failure"
@@ -203,6 +211,9 @@ def interior_point_merit(prob, x0, s0=None,
                             "n_backtrack": len(rejections), "rejections": rejections,
                             "p_norm": float(np.linalg.norm(px)), "step_norm": float(alpha_s * np.linalg.norm(px)),
                             "theta": float(np.linalg.norm(cE) + np.linalg.norm(cI - s)), "delta": delta,
+                            "kkt": float(E(0)),
+                            "viol_inf": float(max(np.max(np.abs(cE), initial=0.0), np.max(-cI, initial=0.0))),
+                            **before,
                             **counts_snapshot(prob)})
             if store_x:
                 history[-1]["x"] = x.copy()
@@ -220,7 +231,7 @@ def interior_point_merit(prob, x0, s0=None,
 def interior_point_filter(prob, x0, s0=None,
                           mu0=1.0, sigma=0.2, eta=1e-4, tau=0.995,
                           gamma_theta=1e-5, gamma_phi=1e-5, s_theta=1.1, s_phi=2.3,
-                          eps_tol=1e-6, maxit=10000, max_grad_evals=None, store_x=False, verbose=True):
+                          eps_tol=1e-6, maxit=10000, max_grad_evals=100000, store_x=False, verbose=True):
     n, m = prob.n, prob.m
 
     xl = np.array(prob.xlower, dtype=float).reshape(-1); xl[xl <= -1e19] = -np.inf
@@ -313,7 +324,8 @@ def interior_point_filter(prob, x0, s0=None,
             theta0, phi0 = theta(cE, cI, s), phi(f, s)
             Dphi = g @ px - mu * np.sum(ps / s)        # directional derivative of phi
             accepted, add_to_filter = False, False
-            alpha_max, rejections = alpha_s, []        # rejections: (alpha, reason)
+            alpha_max, rejections = alpha_s, []        # rejections: (alpha, reason, theta, phi)
+            before = {"E_before": float(E(0)), "theta_before": float(theta0), "phi_before": float(phi0)}
             for _ in range(60):
                 ft, cEt, cIt = evaluate(x + alpha_s * px, derivatives=False)
                 st = s + alpha_s * ps
@@ -336,7 +348,7 @@ def interior_point_filter(prob, x0, s0=None,
                         reason = 'filter' if not in_filter else 'insufficient'
                 if accepted:
                     break
-                rejections.append((float(alpha_s), reason))
+                rejections.append((float(alpha_s), reason, float(theta_t), float(phi_t)))
                 alpha_s *= 0.5
             if not accepted:
                 status = "line_search_failure"         # a full filter method calls feasibility restoration here
@@ -355,6 +367,9 @@ def interior_point_filter(prob, x0, s0=None,
                             "n_backtrack": len(rejections), "rejections": rejections,
                             "p_norm": float(np.linalg.norm(px)), "step_norm": float(alpha_s * np.linalg.norm(px)),
                             "theta": float(np.linalg.norm(cE) + np.linalg.norm(cI - s)), "delta": delta,
+                            "kkt": float(E(0)),
+                            "viol_inf": float(max(np.max(np.abs(cE), initial=0.0), np.max(-cI, initial=0.0))),
+                            **before,
                             **counts_snapshot(prob)})
             if store_x:
                 history[-1]["x"] = x.copy()

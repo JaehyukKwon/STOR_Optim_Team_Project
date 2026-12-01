@@ -15,7 +15,9 @@ Writes (in <results>/analysis/):
   step_vs_ratio.png           median normalized step vs constraint ratio m/n (one point per run)
   local_rate.png              d_{k+1} vs d_k (distance to the final iterate), needs --store_x runs
   toy_kappa.png               toy set: success rate and median step vs conditioning kappa
+  rejections_vs_kkt.png       rejected fraction vs. optimality error at the attempt (early vs. near the solution)
   trace_<problem>.png         --trace: step size and acceptance per iteration, all methods
+  convergence_<problem>.png   --trace: KKT error vs. cumulative gradient evaluations, all methods
 """
 import os
 import re
@@ -41,7 +43,7 @@ plt.rcParams.update({"axes.spines.top": False, "axes.spines.right": False, "axes
                      "grid.color": GRID, "grid.linewidth": 0.8, "axes.axisbelow": True,
                      "axes.edgecolor": "#9c9c9c", "text.color": TEXT, "axes.labelcolor": TEXT,
                      "xtick.color": TEXT, "ytick.color": TEXT, "lines.linewidth": 2,
-                     "legend.frameon": False, "font.size": 10, "savefig.dpi": 200})
+                     "legend.frameon": False, "font.size": 10, "savefig.dpi": 600})
 
 
 # ---------------------------------------------------------------------------------------------
@@ -67,25 +69,43 @@ def _read(path):
     return pd.read_csv(path) if os.path.exists(path) and os.path.getsize(path) > 0 else None
 
 
+def parse_rejections(text):
+    """The IPM 'rejections' column: a list of tuples that can contain nan / inf (written by str())."""
+    if not isinstance(text, str):
+        return []
+    text = re.sub(r"\bnan\b", "None", text)
+    text = re.sub(r"\binf\b", "1e999", text)           # literal_eval reads 1e999 as float('inf')
+    return [tuple(np.nan if v is None else v for v in t) for t in ast.literal_eval(text)]
+
+
 def collect_steps(resdir, summary):
     """One row per step attempt. accepted=False rows are rejected trial steps, with a reason.
-    level = 'outer' (SQP / IPM iterations) or 'inner' (TR / L-BFGS-B steps inside qp/al)."""
+    level = 'outer' (SQP / IPM iterations) or 'inner' (TR / L-BFGS-B steps inside qp/al).
+    kkt_before = optimality error of the original problem when the step was attempted
+    (qp/al inner steps: the error at the start of their outer iteration)."""
     rows = []
     for r in summary.itertuples():
         base = os.path.join(resdir, f"{r.set}_{r.method}_{r.problem}")
         key = dict(set=r.set, problem=r.problem, method=r.method, success=r.success,
-                   n=r.n, m=r.m, x0_dist=getattr(r, "x0_dist", np.nan))
+                   verified=getattr(r, "verified", np.nan), n=r.n, m=r.m, x0_dist=getattr(r, "x0_dist", np.nan))
         if r.method in ("qp", "al", "al_lbfgsb"):
             h = _read(base + "_inner_history.csv")
             if h is None:
                 continue
+            outer = _read(base + "_history.csv")
+            # error at the start of outer iteration j = error after outer iteration j-1
+            start_kkt = {} if outer is None or "kkt" not in outer else \
+                {int(j) + 1: v for j, v in zip(outer.outer, outer.kkt)}
             for k, e in enumerate(h.itertuples()):
                 acc = bool(getattr(e, "accepted", True))
-                rows.append(dict(key, level="inner", k=k, outer=getattr(e, "outer", np.nan),
+                j = getattr(e, "outer", np.nan)
+                rows.append(dict(key, level="inner", k=k, outer=j,
                                  p_norm=getattr(e, "p_norm", e.step_norm), step_norm=e.step_norm,
                                  accepted=acc, reason="" if acc else "rho<eta",
                                  delta=getattr(e, "delta", np.nan), rho=getattr(e, "rho", np.nan),
-                                 alpha=np.nan, boundary=getattr(e, "boundary", np.nan)))
+                                 ared=getattr(e, "ared", np.nan), pred=getattr(e, "pred", np.nan),
+                                 alpha=np.nan, boundary=getattr(e, "boundary", np.nan),
+                                 kkt_before=start_kkt.get(int(j), np.nan) if j == j else np.nan))
         elif r.method.startswith("sqp"):
             h = _read(base + "_history.csv")
             if h is None:
@@ -95,22 +115,54 @@ def collect_steps(resdir, summary):
                 rows.append(dict(key, level="outer", k=k, p_norm=e.p_norm, step_norm=e.step_norm,
                                  accepted=acc, reason="" if acc else "rho<eta",
                                  delta=getattr(e, "delta", np.nan), rho=e.rho, alpha=np.nan,
-                                 soc=getattr(e, "soc", np.nan), relaxed=getattr(e, "relaxed", np.nan)))
+                                 ared=getattr(e, "ared", np.nan), pred=getattr(e, "pred", np.nan),
+                                 soc=getattr(e, "soc", np.nan), relaxed=getattr(e, "relaxed", np.nan),
+                                 kkt_before=getattr(e, "kkt", np.nan)))
         else:                                          # IPM: one accepted step per row + its rejected trials
             h = _read(base + "_history.csv")
             if h is None:
                 continue
             for k, e in enumerate(h.itertuples()):
-                for a, why in ast.literal_eval(e.rejections) if isinstance(e.rejections, str) else []:
+                kb = getattr(e, "E_before", np.nan)
+                rej = parse_rejections(e.rejections)
+                for t in rej:                          # (alpha, reason) or (alpha, reason, theta, value)
+                    a, why = t[0], t[1]
                     rows.append(dict(key, level="outer", k=k, p_norm=e.p_norm, step_norm=a * e.p_norm,
-                                     accepted=False, reason=why, alpha=a, mu=e.mu))
+                                     accepted=False, reason=why, alpha=a, mu=e.mu, kkt_before=kb,
+                                     theta_before=getattr(e, "theta_before", np.nan),
+                                     theta_trial=t[2] if len(t) > 2 else np.nan,
+                                     value_trial=t[3] if len(t) > 3 else np.nan))
                 rows.append(dict(key, level="outer", k=k, p_norm=e.p_norm, step_norm=e.step_norm,
                                  accepted=True, reason="", alpha=e.alpha_s, alpha_max=e.alpha_s_max,
-                                 delta=e.delta, mu=e.mu, step_type=getattr(e, "step_type", "")))
+                                 delta=e.delta, mu=e.mu, step_type=getattr(e, "step_type", ""), kkt_before=kb,
+                                 theta_before=getattr(e, "theta_before", np.nan)))
     steps = pd.DataFrame(rows)
     if len(steps):
         steps["norm_step"] = steps["step_norm"] / steps["x0_dist"].replace(0, np.nan)
     return steps
+
+
+def load_histories(resdir, summary):
+    """Outer histories with the common columns kkt and n_grad (for convergence plots)."""
+    out = []
+    for r in summary.itertuples():
+        h = _read(os.path.join(resdir, f"{r.set}_{r.method}_{r.problem}_history.csv"))
+        if h is None or "kkt" not in h:
+            continue
+        g = h["n_grad"] if "n_grad" in h else h.get("grad_evals")
+        if g is None:
+            continue
+        d = pd.DataFrame(dict(set=r.set, problem=r.problem, method=r.method, success=r.success,
+                              kkt=pd.to_numeric(h.kkt, errors="coerce"), n_grad=g, f=h.get("f", np.nan),
+                              final=False))
+        # final point (SQP tests convergence before logging an iteration, so its last point is not in
+        # the history): the runner's independent KKT check at the returned x and the total gradient count
+        if "kkt" in summary and np.isfinite(getattr(r, "kkt", np.nan)):
+            d = pd.concat([d, pd.DataFrame([dict(set=r.set, problem=r.problem, method=r.method, success=r.success,
+                                                 kkt=r.kkt, n_grad=r.grad_evals, f=r.f, final=True)])],
+                          ignore_index=True)
+        out.append(d)
+    return pd.concat(out, ignore_index=True) if out else pd.DataFrame()
 
 
 # ---------------------------------------------------------------------------------------------
@@ -141,6 +193,7 @@ def method_summary(summary, steps, outdir):
         acc = ok[ok.accepted & ok.norm_step.gt(0)] if len(ok) else ok    # their non-zero accepted steps
         per_run = st.groupby("problem").accepted.apply(lambda a: (~a).mean()) if len(st) else pd.Series(dtype=float)
         row = dict(method=m, runs=len(s), solved=int(s.success.sum()),
+                   verified=int(s.verified.astype(str).eq("True").sum()) if "verified" in s else np.nan,
                    attempts=len(st),
                    # per-run rates, so one runaway run cannot dominate; and pooled over solved runs only
                    rejection_rate_median_run=per_run.median() if len(per_run) else np.nan,
@@ -169,24 +222,34 @@ def _legend(ax, **kw):
 
 
 def perf_profile(summary, metric, label, path):
-    """Dolan-More performance profile; unsolved runs count as infinite cost."""
-    methods = [m for m in METHODS if m in set(summary.method)]
-    T = summary.pivot_table(index=["set", "problem"], columns="method", values=metric, aggfunc="first")
-    S = summary.pivot_table(index=["set", "problem"], columns="method", values="success", aggfunc="first")
-    T = T[methods].where(S[methods].fillna(False).astype(bool))
-    if metric == "cpu_sec":
-        T = T.clip(lower=1e-3)                         # very fast runs report ~0 s
-    R = T.div(T.min(axis=1), axis=0).fillna(np.inf)
+    """Dolan-More performance profile, one panel per problem set; a run counts as solved only if the
+    independent KKT check verified it (unverified runs = infinite cost)."""
+    sets = [x for x in ["eq", "eqbound", "ineq", "toy"] if x in set(summary.set)]
+    fig, axes = plt.subplots(1, len(sets), figsize=(3.6 * len(sets) + 1.6, 3.6), squeeze=False, sharey=True)
     taus = np.logspace(0, 3, 400)
-    fig, ax = plt.subplots(figsize=(7.2, 4.0))
-    for m in methods:
-        rho = [(R[m] <= t).mean() for t in taus]
-        ax.step(taus, rho, where="post", color=COLORS[m], linestyle=STYLES[m], label=m)
-    ax.set_xscale("log"); ax.set_xlim(1, 1e3); ax.set_ylim(0, 1.02)
-    ax.set_xlabel(r"$\tau$ (within a factor $\tau$ of the best)"); ax.set_ylabel(r"fraction of problems $\rho_s(\tau)$")
-    ax.set_title(f"Performance profile: {label}  ({len(R)} problems)", fontsize=10, loc="left")
-    ax.legend(loc="upper left", bbox_to_anchor=(1.01, 1.0), fontsize=9)
-    fig.tight_layout(); fig.savefig(path); plt.close(fig)
+    for ax, st in zip(axes[0], sets):
+        d = summary[summary.set == st].assign(ok=lambda x: x.verified.astype(str).eq("True"))
+        methods = [m for m in METHODS if m in set(d.method)]
+        T = d.pivot_table(index="problem", columns="method", values=metric, aggfunc="first")[methods]
+        S = d.pivot_table(index="problem", columns="method", values="ok", aggfunc="first")[methods]
+        T = T.where(S.fillna(False).astype(bool))
+        if metric == "cpu_sec":
+            T = T.clip(lower=1e-3)                     # very fast runs report ~0 s
+        R = T.div(T.min(axis=1), axis=0).fillna(np.inf)
+        for m in methods:
+            ax.step(taus, [(R[m] <= t).mean() for t in taus], where="post",
+                    color=COLORS[m], linestyle=STYLES[m], label=m)
+        ax.set_xscale("log"); ax.set_xlim(1, 1e3); ax.set_ylim(0, 1.02)
+        ax.set_title(f"{st} ({len(R)} problems)", fontsize=10, loc="left")
+        ax.set_xlabel(r"$\tau$ (within a factor $\tau$ of the best)")
+    axes[0, 0].set_ylabel(r"fraction of problems $\rho_s(\tau)$")
+    handles, labels = {}, {}
+    for ax in axes[0]:                                 # one legend entry per method over all panels
+        for h, l in zip(*ax.get_legend_handles_labels()):
+            handles.setdefault(l, h)
+    fig.legend(list(handles.values()), list(handles.keys()), loc="upper left", bbox_to_anchor=(0.995, 0.93), fontsize=9)
+    fig.suptitle(f"Performance profile: {label} (verified runs)", fontsize=10, x=0.01, ha="left")
+    fig.tight_layout(rect=(0, 0, 0.995, 1)); fig.savefig(path, bbox_inches="tight"); plt.close(fig)
 
 
 def step_ecdf(steps, path):
@@ -225,7 +288,8 @@ def rejections_plot(steps, path):
     ax.set_ylabel("rejected / all step attempts")
     ax.set_title("Step rejections by reason, solved runs (TR: rho < eta; IPM: line search)", fontsize=10, loc="left")
     ax.tick_params(axis="x", labelrotation=20)
-    ax.legend(loc="upper left", bbox_to_anchor=(1.0, 1.0), fontsize=9, title="reason", title_fontsize=9)
+    if ax.get_legend_handles_labels()[0]:
+        ax.legend(loc="upper left", bbox_to_anchor=(1.0, 1.0), fontsize=9, title="reason", title_fontsize=9)
     fig.tight_layout(); fig.savefig(path); plt.close(fig)
 
 
@@ -304,7 +368,7 @@ def toy_kappa(summary, steps, path):
     for j, kind in enumerate(kinds):
         t = toy[toy.kind == kind]
         for m in [m for m in METHODS if m in set(t.method)]:
-            s = t[t.method == m].groupby("kappa").success.mean()
+            s = t[t.method == m].assign(ok=lambda x: x.verified.astype(str).eq("True")).groupby("kappa").ok.mean()
             axes[0, j].plot(s.index, s.values, color=COLORS[m], linestyle=STYLES[m], marker=MARKERS[m],
                             markersize=6, label=m)
             if len(acc):
@@ -316,7 +380,7 @@ def toy_kappa(summary, steps, path):
         axes[0, j].set_title(f"toy '{kind}'", fontsize=10, loc="left")
         axes[0, j].set_ylim(-0.02, 1.05); axes[1, j].set_yscale("log")
         axes[1, j].set_xscale("log"); axes[1, j].set_xlabel(r"condition number $\kappa$")
-    axes[0, 0].set_ylabel("fraction solved"); axes[1, 0].set_ylabel("median normalized step\n(solved runs)")
+    axes[0, 0].set_ylabel("fraction verified"); axes[1, 0].set_ylabel("median normalized step\n(solved runs)")
     handles, labels = axes[0, 0].get_legend_handles_labels()
     ncol = min(len(labels), 4 if len(kinds) == 1 else 7)
     fig.legend(handles, labels, loc="lower center", ncol=ncol, fontsize=9, frameon=False)
@@ -351,6 +415,56 @@ def trace(resdir, summary, problem, path):
     fig.tight_layout(); fig.savefig(path); plt.close(fig)
 
 
+def convergence(hist, problem, path):
+    """KKT error vs cumulative gradient evaluations on one problem, every method."""
+    h = hist[(hist.problem == problem) & np.isfinite(hist.kkt) & (hist.kkt > 0)]
+    if h.empty:
+        print(f"convergence: no history with kkt for {problem}"); return
+    fig, ax = plt.subplots(figsize=(7.2, 4.0))
+    for m in [m for m in METHODS if m in set(h.method)]:
+        d = h[h.method == m].sort_values("n_grad")
+        ok = bool(d.success.iloc[0])
+        ax.plot(d.n_grad, d.kkt, color=COLORS[m], linestyle=STYLES[m], marker=MARKERS[m], markersize=4,
+                linewidth=1.5, label=m + ("" if ok else " (failed)"))
+        fin = d[d.final.astype(bool)]
+        if len(fin):                                   # the runner's independent check at the returned point
+            ax.scatter(fin.n_grad, fin.kkt, s=55, facecolor="white", edgecolor=COLORS[m],
+                       marker=MARKERS[m], linewidth=1.6, zorder=4)
+    ax.axhline(1e-6, color="#9c9c9c", linewidth=1, linestyle=":")
+    ax.text(ax.get_xlim()[1], 1e-6, " tol", va="center", ha="left", fontsize=9, color="#6b6b6b")
+    ax.set_xscale("log"); ax.set_yscale("log")
+    ax.set_xlabel("gradient evaluations (cumulative)"); ax.set_ylabel("KKT error (max norm)")
+    ax.set_title(f"{problem}: optimality error vs. cost\nhollow marker = independent KKT check at the returned point",
+                 fontsize=10, loc="left")
+    ax.legend(loc="upper left", bbox_to_anchor=(1.04, 1.0), fontsize=9)
+    fig.tight_layout(); fig.savefig(path); plt.close(fig)
+
+
+def rejections_vs_kkt(steps, path):
+    """Where do rejections happen? Rejection rate by the optimality error at the time of the attempt
+    (solved runs): high error = early phase, low error = near the solution (e.g. Maratos effect)."""
+    st = steps[steps.success & np.isfinite(steps.kkt_before) & (steps.kkt_before > 0)]
+    if st.empty:
+        return False
+    edges = np.arange(-8, 5)                           # log10 error bins: 1e-8 ... 1e4
+    st = st.assign(bin=pd.cut(np.log10(st.kkt_before), edges, labels=edges[:-1] + 0.5))
+    fig, ax = plt.subplots(figsize=(7.2, 4.0))
+    for m in [m for m in METHODS if m in set(st.method) and m != "al_lbfgsb"]:   # L-BFGS-B: no visible rejections
+        g = st[st.method == m].groupby("bin", observed=True).accepted.agg(["size", lambda a: (~a).mean()])
+        g = g[g["size"] >= 5]                         # skip bins with too few attempts
+        if len(g):
+            ax.plot(g.index.astype(float), g.iloc[:, 1], color=COLORS[m], linestyle=STYLES[m],
+                    marker=MARKERS[m], markersize=5, label=m)
+    ax.invert_xaxis()                                  # left = far from solution, right = close
+    ax.set_xlabel(r"$\log_{10}$ KKT error when the step was attempted  (left: early, right: near solution)")
+    ax.set_ylabel("rejected fraction")
+    ax.set_title("When are steps rejected? (solved runs, bins with >= 5 attempts)", fontsize=10, loc="left")
+    if ax.get_legend_handles_labels()[0]:
+        ax.legend(loc="upper left", bbox_to_anchor=(1.01, 1.0), fontsize=9)
+    fig.tight_layout(); fig.savefig(path); plt.close(fig)
+    return True
+
+
 # ---------------------------------------------------------------------------------------------
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -380,9 +494,14 @@ def main():
         toy_kappa(summary, steps, os.path.join(out, "toy_kappa.png"))
     if not local_rate(args.resdir, summary, os.path.join(out, "local_rate.png")):
         print("local_rate.png skipped: no *_iterates.npz (run with --store_x)")
+    if len(steps) and rejections_vs_kkt(steps, os.path.join(out, "rejections_vs_kkt.png")) is False:
+        print("rejections_vs_kkt.png skipped: no kkt_before (results from an older code version)")
+    hist = load_histories(args.resdir, summary)
     for p in (args.trace or "").split(","):
         if p:
             trace(args.resdir, summary, p, os.path.join(out, f"trace_{p}.png"))
+            if len(hist):
+                convergence(hist, p, os.path.join(out, f"convergence_{p}.png"))
 
     pd.set_option("display.width", 200)
     print(ms.to_string(index=False, float_format=lambda v: f"{v:.3g}"))

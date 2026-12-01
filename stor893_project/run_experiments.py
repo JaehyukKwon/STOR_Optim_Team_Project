@@ -25,7 +25,7 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
-from alg.common import CountingProblem, violation
+from alg.common import CountingProblem, violation, kkt_check, environment
 from alg.quadratic_penalty import quadratic_penalty_method
 from alg.augmented_lagrangian import augmented_lagrangian_method, augmented_lagrangian_bound_method
 from alg.sqp import byrdomojokun_sqp, IQP_SQP
@@ -107,18 +107,29 @@ def solve_one(problem_name, which, method, args):
     else:
         module = importlib.import_module(problem_name)
         prob = CountingProblem(getattr(module, problem_name)())
+    if args.x0:                                        # custom starting point (all solvers read prob.x0)
+        x0 = np.array([float(v) for v in args.x0.split(",")]).reshape(-1, 1)
+        if x0.size != prob.n:
+            raise ValueError(f"--x0 has {x0.size} entries but {problem_name} has n = {prob.n}")
+        prob.x0 = x0
     if not args.quiet:
         print(f"\n=== [{which}/{method}] {problem_name}: n={prob.n}, m={prob.m} ===", flush=True)
 
     t0 = time.process_time()
     res = run_method(method, prob, which, args)
     cpu = time.process_time() - t0
-    counts = dict(prob.counts)                         # before the extra evaluation below
+    counts = dict(prob.counts)                         # before the extra evaluations below
+    try:                                               # same first-order check for every method
+        check = kkt_check(prob, res["x"])
+    except Exception as e:
+        check = dict(kkt_stat=np.nan, kkt_feas=np.nan, kkt_comp=np.nan, kkt=np.nan)
     row = {"problem": problem_name, "set": which, "method": method, "n": prob.n, "m": prob.m,
            "f": res["f"], "constraint_violation": violation(prob, res["x"]),
            "kkt_error": res.get("E", ""), "iterations": res["iterations"],
            "success": bool(res["success"]), "status": res["status"],
-           **{f"{k}_evals": v for k, v in counts.items()}, "cpu_sec": cpu, "error": ""}
+           **check, "verified": bool(check["kkt"] <= args.verify_factor * args.tol),
+           **{f"{k}_evals": v for k, v in counts.items()}, "cpu_sec": cpu,
+           "host": environment()["host"], "error": ""}
     row["x0_dist"] = float(np.linalg.norm(np.asarray(res["x"], dtype=float).reshape(-1)
                                           - np.asarray(prob.x0, dtype=float).reshape(-1)))
     iterates = {"x0": np.asarray(prob.x0, dtype=float).reshape(-1), "x_final": np.asarray(res["x"], dtype=float).reshape(-1)}
@@ -142,6 +153,7 @@ def save_config(args, path, extra=None):
     """Record every option of a run (for the default-options table and reproducibility)."""
     cfg = {k: v for k, v in vars(args).items()}
     cfg["time"] = time.strftime("%Y-%m-%d %H:%M:%S")
+    cfg.update(environment())
     cfg["python"] = sys.version.split()[0]
     cfg["numpy"] = np.__version__
     try:
@@ -202,6 +214,12 @@ def build_parser():
     p.add_argument("--listdir", default=os.path.join(HERE, "problem_lists"), help="folder with the *probs.txt files")
     p.add_argument("--outdir", default=os.path.join(HERE, "results"))
     p.add_argument("--quiet", action="store_true", help="suppress per-iteration output")
+    p.add_argument("--verify_factor", type=float, default=10.0,
+                   help="'verified' = independent KKT check <= verify_factor * tol at the final point "
+                        "(the check estimates its own multipliers, so it is slightly looser than each solver's test)")
+    p.add_argument("--x0", default=None,
+                   help="custom starting point, comma-separated (use with a single problem), e.g. "
+                        "--problems MARATOS --x0 0.9553,0.2955 (a point on the constraint circle)")
     p.add_argument("--store_x", action="store_true",
                    help="also save the iterates (<set>_<method>_<problem>_iterates.npz) for distance-to-solution plots")
     return p

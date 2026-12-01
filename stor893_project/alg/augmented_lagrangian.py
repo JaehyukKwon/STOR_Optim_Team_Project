@@ -74,9 +74,9 @@ class GeneralConstraints:
         np.add.at(wc, self.c_idx, self.c_sign * w[:len(self.c_idx)])
         return wc
 
-    def violation(self, r):
-        """||(c_E, min(c_I, 0))||  -- infeasibility of the original problem."""
-        return np.linalg.norm(np.where(self.ineq, np.minimum(r, 0.0), r))
+    def violation(self, r, ord=2):
+        """||(c_E, min(c_I, 0))||  -- infeasibility of the original problem (ord=np.inf for the max norm)."""
+        return np.linalg.norm(np.where(self.ineq, np.minimum(r, 0.0), r), ord)
 
 
 class AL_subproblem:
@@ -135,9 +135,9 @@ class AL_subproblem:
 
 
 def augmented_lagrangian_method(prob, x0, epsilong, epsilonc, rho_cg, delta_hat, delta0, eta,
-                                lambda0=None, mu0=10.0, maxit=25, subprob_solver='Cauchy',
+                                lambda0=None, mu0=10.0, maxit=50, subprob_solver='CG',
                                 maxinnergradevals=1000, mu_factor=10.0, mu_max=1e4,
-                                max_grad_evals=None, store_x=False, verbose=True):
+                                max_grad_evals=100000, store_x=False, verbose=True):
     """Algorithm 17.4 (unconstrained subproblems via (17.65)) for  cl <= c(x) <= cu, xl <= x <= xu.
 
     Returns a dict with x, y (multipliers on the rows of r, see GeneralConstraints), f, success,
@@ -179,12 +179,14 @@ def augmented_lagrangian_method(prob, x0, epsilong, epsilonc, rho_cg, delta_hat,
         _, gL = L_k.fgx(x_k)
         f_k = L_k.last_f
         total += cnt + 1                               # +1: gradient for the outer stopping test
-        ngL = np.linalg.norm(gL)
-        feas = G.violation(r)                          # ||(c_E, min(c_I, 0))||
+        # optimality measures in the max norm (same as SQP / IPM); 2-norms kept for reference
+        ngL = np.linalg.norm(gL, np.inf)
+        feas = G.violation(r, np.inf)                  # ||(c_E, min(c_I, 0))||_inf
         compl = np.max(np.abs(y_k * r)[G.ineq], initial=0.0)  # max_i |y_i c_i| over inequalities
 
         history.append(dict(outer=its, mu=mu_k, omega=omega_k, eta=eta_k, f=f_k,
-                            gradL=ngL, feas=feas, compl=compl, work=total,
+                            gradL=ngL, feas=feas, compl=compl, kkt=max(ngL, feas, compl), viol_inf=feas,
+                            gradL_2=float(np.linalg.norm(gL)), feas_2=G.violation(r), work=total,
                             step_norm=float(np.linalg.norm(x_k - x_prev)),   # outer step ||x_k - x_{k-1}||
                             inner_its=len(inner), inner_rejected=sum(not e['accepted'] for e in inner),
                             **counts_snapshot(prob)))
@@ -199,7 +201,7 @@ def augmented_lagrangian_method(prob, x0, epsilong, epsilonc, rho_cg, delta_hat,
             break
 
         # constraint measure for the eta-test: (c_E, min(c_I, lam_I/mu))
-        nc = np.linalg.norm(np.where(G.ineq, np.minimum(r, lambda_k / mu_k), r))
+        nc = np.linalg.norm(np.where(G.ineq, np.minimum(r, lambda_k / mu_k), r))   # 2-norm, as in Alg. 17.4
         if nc <= eta_k or mu_k >= mu_max:
             lambda_k = y_k                              # lam_{k+1} = lam_k - mu_k c(x_k)   (max(.,0) for c_I)
             eta_k = eta_k / mu_k**0.9
@@ -277,13 +279,16 @@ class AL_bound_subproblem:
 
 def lbfgsb_bound(sub, z0, epsilon, maxfun=1000, log=None, store_x=False):
     """Solve the bound-constrained subproblem with scipy's L-BFGS-B.
-    Logs one entry per L-BFGS-B iteration (step_norm = ||z_{j+1} - z_j||, always accepted)."""
+    Logs one entry per L-BFGS-B iteration: step_norm = ||x_{j+1} - x_j|| (x part of z), step_norm_z
+    = ||z_{j+1} - z_j||. L-BFGS-B's own line search is internal, so no rejected trials are visible."""
     shape = z0.shape
     prev = [z0.ravel().copy()]
 
     def callback(zk):
         if log is not None:
-            entry = dict(iter=len(log), step_norm=float(np.linalg.norm(zk - prev[0])), accepted=True)
+            # step in x only (z = [x; s] also holds the slacks), so it compares with the other methods
+            entry = dict(iter=len(log), step_norm=float(np.linalg.norm(zk[:sub.n] - prev[0][:sub.n])),
+                         step_norm_z=float(np.linalg.norm(zk - prev[0])), accepted=True)
             if store_x:
                 entry['x'] = zk[:sub.n].copy()
             log.append(entry)
@@ -299,11 +304,11 @@ def lbfgsb_bound(sub, z0, epsilon, maxfun=1000, log=None, store_x=False):
     return res.x.reshape(shape), res.nit, res.nfev
 
 
-def augmented_lagrangian_bound_method(prob, x0, epsilong, epsilonc, lambda0=None, mu0=10.0, maxit=25,
+def augmented_lagrangian_bound_method(prob, x0, epsilong, epsilonc, lambda0=None, mu0=10.0, maxit=50,
                                       maxinnergradevals=1000, mu_factor=10.0, mu_max=1e4,
-                                      max_grad_evals=None, store_x=False, verbose=True):
+                                      max_grad_evals=100000, store_x=False, verbose=True):
     """N&W Algorithm 17.4: bound-constrained AL with slacks, subproblems by L-BFGS-B.
-    Stops when ||z - P(z - grad L_A)|| <= epsilong (projected gradient, (17.51)) and ||h|| <= epsilonc.
+    Stops when ||z - P(z - grad L_A)||_inf <= epsilong (projected gradient, (17.51)) and ||h||_inf <= epsilonc.
     Same return dict as augmented_lagrangian_method; work = L-BFGS-B function/gradient evaluations."""
     sub0 = AL_bound_subproblem(prob, np.zeros(prob.m), mu0)
     z_k = sub0.initial_z(x0)
@@ -333,10 +338,11 @@ def augmented_lagrangian_bound_method(prob, x0, epsilong, epsilonc, lambda0=None
         f_k = L_k.last_f
         pg = z_k - L_k.P(z_k - gL)                     # projected gradient (17.51)
         total += cnt + 1
-        ngL, nc = np.linalg.norm(pg), np.linalg.norm(h)
+        ngL, nc = np.linalg.norm(pg, np.inf), np.linalg.norm(h, np.inf)   # max norm, as SQP / IPM
 
         history.append(dict(outer=its, mu=mu_k, omega=omega_k, eta=eta_k, f=f_k,
-                            gradL=ngL, feas=nc, work=total,
+                            gradL=ngL, feas=nc, kkt=max(ngL, nc), viol_inf=nc,
+                            gradL_2=float(np.linalg.norm(pg)), feas_2=float(np.linalg.norm(h)), work=total,
                             step_norm=float(np.linalg.norm(z_k[:prob.n] - z_prev[:prob.n])),
                             inner_its=len(inner), inner_rejected=0, **counts_snapshot(prob)))
         if store_x:

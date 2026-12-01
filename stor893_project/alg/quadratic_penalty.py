@@ -15,8 +15,8 @@ class Q_subproblem(AL_subproblem):
 
 
 def quadratic_penalty_method(prob, x0, epsilong, epsilonc, rho_cg, delta_hat, delta0, eta,
-                             mu0=1.0, mu_ratio=10.0, maxit=25, subprob_solver='Cauchy',
-                             maxinnergradevals=1000, mu_max=1e8, max_grad_evals=None, store_x=False, verbose=True):
+                             mu0=1.0, mu_ratio=10.0, maxit=50, subprob_solver='CG',
+                             maxinnergradevals=1000, mu_max=1e8, max_grad_evals=100000, store_x=False, verbose=True):
     """Framework 17.1 for  cl <= c(x) <= cu, xl <= x <= xu.
 
     Returns a dict with x, y (multipliers on the rows of r, see GeneralConstraints), f, success,
@@ -52,12 +52,14 @@ def quadratic_penalty_method(prob, x0, epsilong, epsilonc, rho_cg, delta_hat, de
         _, gQ = Q_k.fgx(x_k)
         f_k = Q_k.last_f
         total += cnt + 1                               # +1: gradient for the outer stopping test
-        ngL = np.linalg.norm(gQ)
-        feas = G.violation(r)                          # ||(c_E, min(c_I, 0))||
+        # optimality measures in the max norm (same as SQP / IPM); 2-norms kept for reference
+        ngL = np.linalg.norm(gQ, np.inf)
+        feas = G.violation(r, np.inf)                  # ||(c_E, min(c_I, 0))||_inf
         compl = np.max(np.abs(y_k * r)[G.ineq], initial=0.0)
 
         history.append(dict(outer=its, mu=mu_k, tau=tau_k, f=f_k,
-                            gradL=ngL, feas=feas, compl=compl, work=total,
+                            gradL=ngL, feas=feas, compl=compl, kkt=max(ngL, feas, compl), viol_inf=feas,
+                            gradL_2=float(np.linalg.norm(gQ)), feas_2=G.violation(r), work=total,
                             step_norm=float(np.linalg.norm(x_k - x_prev)),   # outer step ||x_k - x_{k-1}||
                             inner_its=len(inner), inner_rejected=sum(not e['accepted'] for e in inner),
                             **counts_snapshot(prob)))

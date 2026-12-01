@@ -121,8 +121,21 @@ python analysis/analyze.py results --trace MARATOS,HS71
 Writes to `results/analysis/`: `results_table.md` (Table: Summary of Results: iterations /
 function evals / gradient evals / CPU s per problem and method), `method_summary.csv`,
 `steps.csv` (every step attempt of every run), performance profiles (gradient evals, CPU),
-`step_ecdf.png`, `rejections.png`, `step_vs_ratio.png`, `local_rate.png` (needs `--store_x`),
-`toy_kappa.png` (toy set) and `trace_<problem>.png`.
+`step_ecdf.png`, `rejections.png`, `rejections_vs_kkt.png` (early vs. near-solution rejections),
+`step_vs_ratio.png`, `local_rate.png` (needs `--store_x`), `toy_kappa.png` (toy set), and for each
+`--trace` problem `trace_<problem>.png` and `convergence_<problem>.png` (KKT error vs. gradient evals).
+
+After `analyze.py` has run on each experiment, `python analysis/digest.py --e1 results_v2_E1 --e2 results_v2_E2
+--e3 results_v2_E3` writes `results_digest/digest.md`: setup and environment, solved / verified per set,
+cost on the commonly solved problems, step and rejection numbers, merit vs. filter, runs that ended at a
+worse local minimum, MARATOS and toy-problem tables (plus `problem_sizes.png`), ordered like the slides.
+
+**Solved vs. verified.** `success` is each method's own stopping test. After every run the runner
+also checks the first-order conditions at the returned point in the same way for all methods
+(`alg/common.py: kkt_check`: max-norm stationarity with bounded least-squares multipliers,
+feasibility, complementarity) and reports `kkt_stat`, `kkt_feas`, `kkt_comp`, `kkt` and
+`verified` (= `kkt` <= 10 x tol). A run can be verified without passing its own test, e.g. the
+quadratic penalty, whose multiplier estimate -mu c is too inaccurate to certify a point that is optimal.
 
 ## Experiment plan
 
@@ -142,7 +155,9 @@ Use a separate `--outdir` per experiment: `analyze.py` treats one folder as one 
   each finite bound on c or x as one row of `c_I`. Inequalities use the closed form (17.65), so the
   subproblems stay unconstrained and use the same TR solvers. The quadratic penalty is the AL with
   lambda = 0. Bounds are only enforced through the penalty here; `al_lbfgsb` keeps them exactly.
-* **Stopping.** All methods stop on stationarity + feasibility + complementarity <= tol.
+* **Stopping.** All methods stop when stationarity, feasibility and complementarity are each <= tol,
+  all measured in the max norm (inner tolerances, e.g. the TR gradient test and AL's eta-test, are
+  algorithm parameters and stay in the 2-norm). Defaults: `docs/default_options.md`.
 * **IQP SQP.** SLSQP solves the QP; its active set is then polished with one exact equality-constrained
   QP solve. Inconsistent linearizations are relaxed (N&W 18.5), rejected steps get a second-order
   correction (Maratos effect), and BFGS uses the Lagrangian gradient (18.13).

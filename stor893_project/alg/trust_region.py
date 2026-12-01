@@ -3,7 +3,7 @@ import numpy as np
 # Both solvers accept an optional `log` list. If given, one dict per TR iteration is appended:
 #   delta      trust-region radius used for this step
 #   p_norm     ||p|| of the proposed step;  boundary: True if p hits the TR boundary
-#   rho        actual / predicted reduction;  accepted: rho > eta
+#   rho        actual / predicted reduction (ared / pred);  accepted: rho > eta
 #   step_norm  ||x_{k+1} - x_k||  (= p_norm if accepted, 0 otherwise)
 #   ng         ||g|| at the current x;  cnt: cumulative work (gradients + Hessian-vector products)
 #   x          current x (only if store_x=True)
@@ -59,7 +59,7 @@ def TR_Cauchy(prob, x0, epsilon, delta_hat, delta0, eta, maxit, log=None, store_
         accepted = rho > eta
         if log is not None:
             entry = dict(iter=its, delta=delta_used, p_norm=tau * delta_used, boundary=(tau == 1),
-                         rho=float(rho), accepted=bool(accepted),
+                         rho=float(rho), ared=float(numer), pred=float(denom), accepted=bool(accepted),
                          step_norm=tau * delta_used if accepted else 0.0, ng=float(ng), cnt=cnt)
             if store_x:
                 entry['x'] = np.array(x).reshape(-1).copy()
@@ -165,7 +165,7 @@ def TR_CG(prob, x0, epsilon, rho_cg, delta_hat, delta0, eta, maxit, log=None, st
         if log is not None:
             entry = dict(iter=its, delta=delta_used, p_norm=float(p_norm),
                          boundary=cg_exit in ('boundary', 'neg_curvature'),
-                         rho=float(rho), accepted=bool(accepted),
+                         rho=float(rho), ared=float(numer), pred=float(denom), accepted=bool(accepted),
                          step_norm=float(p_norm) if accepted else 0.0, ng=float(ng), cnt=cnt,
                          cg_iters=cg_iters, cg_exit=cg_exit)
             if store_x:
