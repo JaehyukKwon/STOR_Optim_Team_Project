@@ -112,42 +112,42 @@ def byrdomojokun_sqp(prob, x0=None, epsilon=1e-6, eta=0.1, gamma=0.5, Delta0=1.0
         if budget_left(prob, max_grad_evals) <= 0:
             status = "max_grad_evals"
             break
-        # 1. Evaluate objective, gradient, constraints
+        #  Evaluate objective, gradient, constraints
         fk, gk = get_fg(prob, x)
         c_raw, A_raw = prob.cJx(x)
         ck = vec(c_raw) - cl
         Ak = dense(A_raw)
-        # 2. Least-squares multipliers (18.21), L = f - lam^T c
+        # Least-squares multipliers (18.21), L = f - lam^T c
         lam = np.linalg.lstsq(Ak.T, gk, rcond=None)[0]
         stationarity = np.linalg.norm(gk - Ak.T @ lam, np.inf)
         feasibility = np.linalg.norm(ck, np.inf)
         if verbose:
             print(f"Iter {k:3d} | f = {fk:.8e} | ||grad L||inf = {stationarity:.3e} | "
                   f"||c||inf = {feasibility:.3e} | Delta = {Delta:.3e}")
-        # 3. Convergence test
+        #  Convergence test
         if stationarity < epsilon and feasibility < epsilon:
             status = "optimal"
             break
-        # 4. Normal step (18.45)
+        # Normal step (18.45)
         v = normal_step(Ak, ck, Delta)
-        # 5. Lagrangian Hessian; S2MPJ uses L = f + y^T c, so y = -lam
+        #  Lagrangian Hessian; y = -lam
         Bk = dense(prob.LgHxy(x, -lam)[2])
         Bk = 0.5 * (Bk + Bk.T)
-        # 6. Tangential step (18.44)
+        # Tangential step (18.44)
         pk = projected_cg(gk, Bk, Ak, v, Delta)
-        # 7. Penalty parameter (18.35)
+        # Penalty parameter (18.35)
         model_constraint = np.linalg.norm(ck + Ak @ pk)
         initial_constraint = np.linalg.norm(ck)
         constraint_reduction = initial_constraint - model_constraint
-        quadratic_change = gk @ pk + 0.5 * pk @ Bk @ pk
+        quadratic_change = gk @ pk + 0.5 * pk @ Bk @ pk  # Expected Change
         if constraint_reduction > 1e-12:
             mu = max(mu, 1.1 * max(0.0, quadratic_change / (0.9 * constraint_reduction)))
-        # 8. Actual and predicted reduction of the l2 merit function
+        # Actual and predicted reduction of the L^2 merit function
         merit = lambda z: get_fg_val(prob, z) + mu * np.linalg.norm(vec(prob.cx(z)) - cl)
         actual_reduction = (fk + mu * initial_constraint) - merit(x + pk)
         predicted_reduction = -quadratic_change + mu * constraint_reduction
         rho = actual_reduction / predicted_reduction if predicted_reduction > 1e-14 else -np.inf
-        # 9. Trust-region update
+        # Trust-region update
         accepted = rho > eta
         Delta_old = Delta
         if accepted:
@@ -157,7 +157,7 @@ def byrdomojokun_sqp(prob, x0=None, epsilon=1e-6, eta=0.1, gamma=0.5, Delta0=1.0
         else:
             Delta = max(min(Delta, gamma * np.linalg.norm(pk)), 1e-12)
 
-        history.append({'iteration': k, 'f': fk, 'stationarity': stationarity, 'feasibility': feasibility,
+        history.append({'iteration': k, 'f': fk, 'stationarity': stationarity, 'feasibility': feasibility,  # Logging stuff
                         'normal_step': np.linalg.norm(v), 'tangential_step': np.linalg.norm(pk - v),
                         'p_norm': np.linalg.norm(pk), 'step_norm': np.linalg.norm(pk) if accepted else 0.0,
                         'delta': Delta_old, 'delta_new': Delta, 'penalty': mu, 'rho': rho,
@@ -200,8 +200,7 @@ def bfgs_update(B, s, y):
 def qp_multipliers(r, Ak, lin_c, cL, cU, x_new, xL, xU, act_tol=1e-8):
     """Least-squares multipliers at the QP solution: solve  r = A_act^T lam + (bound terms)
     where r = g + B p, A_act are the rows of the linearized constraints that are at a bound,
-    and the bound terms are unit columns for variables at a bound. Convention L = f - lam^T c,
-    so lam_i >= 0 at a lower bound and lam_i <= 0 at an upper bound. Returns lam (length m)."""
+    and the bound terms are unit columns for variables at a bound. Returns lam (length m)."""
     m, n = Ak.shape
     scale = lambda b: act_tol * (1.0 + np.abs(np.where(np.isfinite(b), b, 0.0)))
     act_c = (np.abs(lin_c - cL) <= scale(cL)) | (np.abs(cU - lin_c) <= scale(cU))
@@ -317,25 +316,25 @@ def IQP_SQP(prob, Delta0=1.0, Delta_max=100.0, mu0=10.0, eta=0.1, gamma=0.5, tol
         if budget_left(prob, max_grad_evals) <= 0:
             status = "max_grad_evals"
             break
-        # 1. Evaluate f, g, c, A at x
+        # Evaluate f, g, c, A at x
         fk, gk = get_fg(prob, x)
         if m > 0:
             c_raw, A_raw = prob.cJx(x)
             ck, Ak = vec(c_raw), dense(A_raw).reshape(m, n)
         else:
             ck, Ak = np.zeros(0), np.zeros((0, n))
-        # 2. BFGS update with the Lagrangian gradient (18.13): y = grad L(x+, lam) - grad L(x, lam)
+        # BFGS update with the Lagrangian gradient (18.13): y = grad L(x+, lam) - grad L(x, lam)
         if pending is not None:
             s_step, g_old, A_old = pending
             Bk = bfgs_update(Bk, s_step, (gk - g_old) - (Ak - A_old).T @ lam)
             pending = None
-        # 3. Convergence test with the latest QP multipliers
+        #  Convergence test with the latest QP multipliers
         if lam is not None:
             kkt = kkt_error(gk, Ak, ck, x, lam, xL, xU, cL, cU)
             if kkt <= tol:
                 status = "optimal"
                 break
-        # 4. IQP subproblem: min g^T p + 1/2 p^T B p  s.t.  cL - c <= A p <= cU - c,
+        # IQP subproblem: min g^T p + 1/2 p^T B p  s.t.  cL - c <= A p <= cU - c,
         #    max(-Delta, xL - x) <= p <= min(Delta, xU - x)
         lo, hi = np.maximum(-Delta, xL - x), np.minimum(Delta, xU - x)
         qp_result = solve_iqp(gk, Bk, Ak, ck, cL, cU, lo, hi, eqr, qp_maxit)
@@ -350,7 +349,7 @@ def IQP_SQP(prob, Delta0=1.0, Delta_max=100.0, mu0=10.0, eta=0.1, gamma=0.5, tol
             pk, lam_qp = refined
         else:                                          # least-squares multipliers at the QP solution
             lam_qp = qp_multipliers(gk + Bk @ pk, Ak, ck + Ak @ pk, cL, cU, x + pk, xL, xU)
-        # 5. Penalty parameter (18.35) and l2 merit function
+        # Penalty parameter (18.35) and L^2 merit function
         initial_constraint = constraint_violation(ck, cL, cU)
         constraint_reduction = initial_constraint - constraint_violation(ck + Ak @ pk, cL, cU)
         quadratic_change = gk @ pk + 0.5 * pk @ Bk @ pk
@@ -365,7 +364,7 @@ def IQP_SQP(prob, Delta0=1.0, Delta_max=100.0, mu0=10.0, eta=0.1, gamma=0.5, tol
             rho = actual_reduction / predicted_reduction
         else:                                          # model predicts ~no change (near a solution)
             rho = 1.0 if actual_reduction >= -scale else -np.inf
-        # 5b. Second-order correction (N&W Alg. 15.2, Maratos effect): if the step is rejected,
+        #  Second-order correction (N&W Alg. 15.2, Maratos effect): if the step is rejected,
         #     add d = -A_W^T (A_W A_W^T)^{-1} (c_W(x+p) - target_W) on the active rows W and retest
         qp_ok = bool(qp_result.success or refined is not None)
         soc = False
@@ -383,7 +382,6 @@ def IQP_SQP(prob, Delta0=1.0, Delta_max=100.0, mu0=10.0, eta=0.1, gamma=0.5, tol
                 ared_soc = (fk + mu * initial_constraint) - (f_soc + mu * viol_soc)
                 if predicted_reduction > scale and ared_soc / predicted_reduction > eta:
                     pk, f_trial, viol_trial, rho, soc = p_soc, f_soc, viol_soc, ared_soc / predicted_reduction, True
-        # 6. Accept or reject
         accepted = bool(qp_ok and rho > eta)
         Delta_old = Delta
         if accepted:
@@ -394,7 +392,7 @@ def IQP_SQP(prob, Delta0=1.0, Delta_max=100.0, mu0=10.0, eta=0.1, gamma=0.5, tol
                 Delta = min(2.0 * Delta, Delta_max)
         else:
             Delta = max(min(Delta, gamma * np.linalg.norm(pk, np.inf)), 1e-12)
-        # 7. Record
+        #Logging stuff
         history.append({"iteration": k, "f": f_trial if accepted else fk,
                         "constraint_violation": viol_trial if accepted else initial_constraint,
                         "kkt": kkt, "p_norm": np.linalg.norm(pk), "step_norm": np.linalg.norm(pk) if accepted else 0.0,
