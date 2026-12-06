@@ -6,22 +6,16 @@ from scipy.linalg import ldl, solve_triangular
 from alg.common import budget_left, counts_snapshot
 
 def newton_step(W, g, cE, AE, cI, AI, s, y, z, mu, gamma=1e-8):
-    """Primal-dual step of (19.12) with the modification (19.25), solved in reduced form.
+    """Solve the Newton system in Numerical Optimization (19.25) using reduced form."""
 
-    Eliminating p_s = A_I p_x + (c_I - s) and p_z = -(z - mu/s) - Sigma p_s from (19.12) leaves
-        [ W + delta I + A_I^T Sigma A_I    A_E^T    ] [  p_x ]   [ -r_d - A_I^T (z - mu/s + Sigma (c_I - s)) ]
-        [ A_E                              -gamma I ] [ -p_y ] = [ -c_E                                     ]
-    with Sigma = S^{-1} Z (19.13) positive definite. By Sylvester's law of inertia the full matrix
-    has inertia (n + m_I, m_E + m_I, 0)  (19.24)  exactly when this one has inertia (n, m_E, 0), so
-    the same delta loop applies, on a system of size n + m_E instead of n + m_E + 2 m_I.
-    The inertia is read from an LDL^T factorization (N&W Sec. 3.4), which is also used for the solve.
-    Returns px, ps, py, pz, delta, sigma (= diag of Sigma)."""
     n, mE = W.shape[0], AE.shape[0]
-    sigma = z / s
-    r_d = g - AE.T @ y - AI.T @ z
+    sigma = z / s # use vector form 
+    r_d = g - AE.T @ y - AI.T @ z # dual residual
     H = W + AI.T @ (sigma[:, None] * AI)
     rhs = np.concatenate([-(r_d + AI.T @ (z - mu / s + sigma * (cI - s))), -cE])
     delta = 0.0
+
+    # Using inertia correction with LDL factorization: suggested by Claude, for numerical stability
     while True:
         K = np.block([[H + delta * np.eye(n), AE.T], [AE, -gamma * np.eye(mE)]])
         lu, d, perm = ldl(K, lower=True)
@@ -68,23 +62,6 @@ def _block_diag_solve(d, b):
 
 
 # Primal-dual line search interior point method (Algorithm 19.2 of Numerical Optimization)
-#     min f(x)  s.t.  cl <= c(x) <= cu,  xl <= x <= xu
-# Exact Hessian (no quasi-Newton), merit function (19.26).
-#
-# history: one dict per iteration. f, E, theta describe the NEW point; the step fields describe
-# the step that led to it:
-#   alpha_s_max   largest step allowed by the fraction to the boundary rule (19.9)
-#   alpha_s       accepted primal step length;  alpha_z: dual step length
-#   n_backtrack   number of rejected trial steps; rejections: list of (alpha, reason, theta, value) with
-#                 reason 'nonfinite' (log s undefined / overflow), 'armijo' (merit or f-type test),
-#                 'filter' (dominated by the filter), 'insufficient' (h-type test, filter only);
-#                 theta = constraint violation at the trial point, value = merit (merit version) or
-#                 barrier objective phi (filter version) there
-#   E_before, theta_before, merit_before / phi_before: the same quantities at x_k, before the step
-#   kkt           E(x,s,y,z;0) at the new point (= E);  viol_inf: max violation of the original constraints
-#   p_norm        ||p_x||;  step_norm: ||x_{k+1} - x_k|| = alpha_s ||p_x||
-#   delta         inertia correction (19.25);  n_f, n_grad, ...: cumulative evaluations (CountingProblem)
-#   x             new iterate (only if store_x=True)
 def interior_point_merit(prob, x0, s0=None,
                          mu0=1.0, sigma=0.2, eta=1e-4, tau=0.995, nu0=1.0, rho=0.1,
                          eps_tol=1e-6, maxit=10000, max_grad_evals=100000, store_x=False, verbose=True):
@@ -118,37 +95,46 @@ def interior_point_merit(prob, x0, s0=None,
             f = prob.fx(x.reshape(-1, 1))
             c = prob.cx(x.reshape(-1, 1)) if m > 0 else np.zeros(0)
         f, c = float(np.squeeze(f)), np.asarray(c, dtype=float).reshape(-1)
+
         cE = c[i_E] - cl[i_E]
         cI = np.concatenate([c[i_L] - cl[i_L], cu[i_U] - c[i_U], x[jL] - xl[jL], xu[jU] - x[jU]])
+
         if not derivatives:
             return f, cE, cI
-        J = J.toarray() if issparse(J) else np.asarray(J, dtype=float).reshape(m, n)
-        AE = J[i_E]
-        AI = np.vstack([J[i_L], -J[i_U], iden[jL], -iden[jU]])
-        return f, np.asarray(g, dtype=float).reshape(-1), cE, AE, cI, AI
+        else: 
+            J = J.toarray() if issparse(J) else np.asarray(J, dtype=float).reshape(m, n)
+            AE = J[i_E]
+            AI = np.vstack([J[i_L], -J[i_U], iden[jL], -iden[jU]])
+            return f, np.asarray(g, dtype=float).reshape(-1), cE, AE, cI, AI
 
     # Initialize: x strictly inside its bounds, s > 0, z = 1, least-squares y
     push = np.minimum(1e-2, 0.25 * (xu - xl)) # for strictly feasible x0
     x = np.clip(np.asarray(x0, dtype=float).reshape(-1), xl + push, xu - push)
+
     f, g, cE, AE, cI, AI = evaluate(x)
-    s = np.maximum(cI, 1e-2) if s0 is None else np.asarray(s0, dtype=float).reshape(-1)
+
+    s = np.maximum(cI, 1e-2) if s0 is None else np.asarray(s0, dtype=float).reshape(-1) # Initialize $s > 0$
+
+    # Initialize dual variables
     z = np.ones(m_I)
     y = np.linalg.lstsq(AE.T, g - AI.T @ z, rcond=None)[0]
     mu, nu = mu0, nu0
     k, status, history = 0, "max_iter", []
 
-    # Error function E(x,s,y,z; mu) of (19.10), infinity norm
+    # Define functions: 
+    # Error function E(x,s,y,z; mu) of (19.10) using infinity norm
     E = lambda mu: np.max(np.abs(np.concatenate([g - AE.T @ y - AI.T @ z, s * z - mu, cE, cI - s])))
+    
     # Largest step in (0,1] with v + alpha*dv >= (1-tau) v   (19.9)
     max_step = lambda v, dv: min([1.0] + list(-tau * v[dv < 0] / dv[dv < 0]))
 
     # Outer loop: repeat until E(x,s,y,z;0) <= eps_tol
     while E(0) > eps_tol and k < maxit and status == "max_iter":
-        eps_mu = mu                                    # barrier tolerance eps_mu = mu (as in Alg 19.1)
+        eps_mu = mu                                   
 
         # Inner loop: repeat until E(x,s,y,z;mu) <= eps_mu
         while E(mu) > eps_mu and E(0) > eps_tol and k < maxit:
-            if budget_left(prob, max_grad_evals) <= 0:   # gradient-evaluation budget used up
+            if budget_left(prob, max_grad_evals) <= 0:   # gradient evaluation 
                 status = "max_grad_evals"
                 break
             if verbose:
@@ -165,28 +151,30 @@ def interior_point_merit(prob, x0, s0=None,
                 W = prob.fgHx(x.reshape(-1, 1))[2]
             W = W.toarray() if issparse(W) else np.asarray(W, dtype=float)
 
-            # Primal-dual step (19.12) with inertia correction (19.25), see newton_step
+            # Primal-dual step (19.12) 
             px, ps, py, pz, delta, Sdiag = newton_step(W, g, cE, AE, cI, AI, s, y, z, mu)
 
-            # Maximum step lengths (19.9)
+            # Maximum step lengths
             alpha_s, alpha_z = max_step(s, ps), max_step(z, pz)
 
-            # Merit function (19.26) and its directional derivative along p = (p_x, p_s)
+            # Merit function (19.26)
             phi = lambda f_, cE_, cI_, s_: (f_ - mu * np.sum(np.log(s_))
                                             + nu * np.linalg.norm(cE_) + nu * np.linalg.norm(cI_ - s_))
             viol = np.linalg.norm(cE) + np.linalg.norm(cI - s)
             Dbarrier = g @ px - mu * np.sum(ps / s)
-            # Penalty update (18.36): choose nu so that p is a descent direction of phi
+
+            # Penalty update from Chapter 18
             curv = px @ (W + delta * iden) @ px + ps @ (Sdiag * ps)
             if viol > 0:
                 nu = max(nu, 1.5 * (Dbarrier + 0.5 * max(curv, 0.0)) / ((1 - rho) * viol))
             phi0 = phi(f, cE, cI, s)
             Dphi = Dbarrier - nu * viol
 
-            # Backtracking: phi(x + a p_x, s + a p_s) <= phi(x,s) + eta * a * Dphi   (19.27)
+            # Backtracking until phi(x + a p_x, s + a p_s) <= phi(x,s) + eta * a * Dphi 
             before = {"E_before": float(E(0)), "theta_before": float(viol), "merit_before": float(phi0)}
             accepted, alpha_max, rejections = False, alpha_s, []   # rejections: (alpha, reason, theta, merit)
-            for _ in range(60):
+
+            for _ in range(60): # backtracking limit = 60
                 ft, cEt, cIt = evaluate(x + alpha_s * px, derivatives=False)
                 st = s + alpha_s * ps
                 phit = phi(ft, cEt, cIt, st)
@@ -201,11 +189,12 @@ def interior_point_merit(prob, x0, s0=None,
                 status = "line_search_failure"
                 break
 
-            # Update (19.28)
-            # (if y blows up when alpha_s is tiny, try y + alpha_s * py instead, as IPOPT does)
+            # Update
             x, s = x + alpha_s * px, s + alpha_s * ps
             y, z = y + alpha_z * py, z + alpha_z * pz
             f, g, cE, AE, cI, AI = evaluate(x)
+
+            # For the analysis, record as much as we can
             history.append({"iteration": k, "f": f, "E": E(0), "mu": mu, "nu": nu,
                             "alpha_s_max": alpha_max, "alpha_s": alpha_s, "alpha_z": alpha_z,
                             "n_backtrack": len(rejections), "rejections": rejections,
@@ -219,12 +208,15 @@ def interior_point_merit(prob, x0, s0=None,
                 history[-1]["x"] = x.copy()
             k += 1
 
-        mu = max(sigma * mu, eps_tol / 10)             # decrease barrier parameter
+        # update mu
+        mu = max(sigma * mu, eps_tol / 10)             
 
     if E(0) <= eps_tol:
         status = "optimal"
-    return {"x": x, "f": f, "y": y, "z": z, "s": s, "success": status == "optimal",
-            "status": status, "iterations": k, "E": E(0), "history": history}
+    return {"x": x, "f": f, "y": y, "z": z, "s": s, 
+            "success": status == "optimal",
+            "status": status, "iterations": k, 
+            "E": E(0), "history": history}
 
 
 # filter method
@@ -262,38 +254,48 @@ def interior_point_filter(prob, x0, s0=None,
             f = prob.fx(x.reshape(-1, 1))
             c = prob.cx(x.reshape(-1, 1)) if m > 0 else np.zeros(0)
         f, c = float(np.squeeze(f)), np.asarray(c, dtype=float).reshape(-1)
+        
         cE = c[i_E] - cl[i_E]
         cI = np.concatenate([c[i_L] - cl[i_L], cu[i_U] - c[i_U], x[jL] - xl[jL], xu[jU] - x[jU]])
+        
         if not derivatives:
             return f, cE, cI
-        J = J.toarray() if issparse(J) else np.asarray(J, dtype=float).reshape(m, n)
-        AE = J[i_E]
-        AI = np.vstack([J[i_L], -J[i_U], iden[jL], -iden[jU]])
-        return f, np.asarray(g, dtype=float).reshape(-1), cE, AE, cI, AI
+        else: 
+            J = J.toarray() if issparse(J) else np.asarray(J, dtype=float).reshape(m, n)
+            AE = J[i_E]
+            AI = np.vstack([J[i_L], -J[i_U], iden[jL], -iden[jU]])
+            return f, np.asarray(g, dtype=float).reshape(-1), cE, AE, cI, AI
 
     # Initialize: x strictly inside its bounds, s > 0, z = 1, least-squares y
     push = np.minimum(1e-2, 0.25 * (xu - xl)) # for strictly feasible x0
     x = np.clip(np.asarray(x0, dtype=float).reshape(-1), xl + push, xu - push)
+    
     f, g, cE, AE, cI, AI = evaluate(x)
+
+    # Initliaize $s > 0$
     s = np.maximum(cI, 1e-2) if s0 is None else np.asarray(s0, dtype=float).reshape(-1)
+    # Initialize dual variables
     z = np.ones(m_I)
     y = np.linalg.lstsq(AE.T, g - AI.T @ z, rcond=None)[0]
     mu = mu0
     k, status, history = 0, "max_iter", []
 
-    # Error function E(x,s,y,z; mu) of (19.10), infinity norm
+    # Define functions
+    # Error function E(x,s,y,z; mu) of (19.10) using infinity norm
     E = lambda mu: np.max(np.abs(np.concatenate([g - AE.T @ y - AI.T @ z, s * z - mu, cE, cI - s])))
-    # Largest step in (0,1] with v + alpha*dv >= (1-tau) v   (19.9)
+    
+    # Largest step in (0,1] with v + alpha*dv >= (1-tau) v
     max_step = lambda v, dv: min([1.0] + list(-tau * v[dv < 0] / dv[dv < 0]))
-    # Constraint violation and barrier objective (the two filter entries)
+    
+    # Constraint violation and barrier objective 
     theta = lambda cE_, cI_, s_: np.linalg.norm(cE_) + np.linalg.norm(cI_ - s_)
     phi = lambda f_, s_: f_ - mu * np.sum(np.log(s_))
     theta_max = 1e4 * max(1.0, theta(cE, cI, s))       # never accept theta >= theta_max
 
     # Outer loop: repeat until E(x,s,y,z;0) <= eps_tol
     while E(0) > eps_tol and k < maxit and status == "max_iter":
-        eps_mu = mu                                    # barrier tolerance eps_mu = mu (as in Alg 19.1)
-        filt = [(theta_max, -np.inf)]                  # phi depends on mu: new filter for each mu
+        eps_mu = mu                                   
+        filt = [(theta_max, -np.inf)]                
 
         # Inner loop: repeat until E(x,s,y,z;mu) <= eps_mu
         while E(mu) > eps_mu and E(0) > eps_tol and k < maxit:
@@ -303,7 +305,7 @@ def interior_point_filter(prob, x0, s0=None,
             if verbose:
                 print(f"Iter {k:4d} | f = {f:.8e} | E = {E(0):.3e} | mu = {mu:.1e} | filter size = {len(filt)}")
 
-            # Hessian of L = f - y^T c_E - z^T c_I  (S2MPJ: L = f + w^T c)
+            # Hessian of L = f - y^T c_E - z^T c_I  
             if m > 0:
                 w = np.zeros(m)
                 w[i_E] -= y
@@ -314,23 +316,26 @@ def interior_point_filter(prob, x0, s0=None,
                 W = prob.fgHx(x.reshape(-1, 1))[2]
             W = W.toarray() if issparse(W) else np.asarray(W, dtype=float)
 
-            # Primal-dual step (19.12) with inertia correction (19.25), see newton_step
+            # Primal-dual step (19.12) 
             px, ps, py, pz, delta, Sdiag = newton_step(W, g, cE, AE, cI, AI, s, y, z, mu)
 
-            # Maximum step lengths (19.9)
+            # Maximum step lengths
             alpha_s, alpha_z = max_step(s, ps), max_step(z, pz)
 
             # Filter line search: backtrack alpha_s until the trial point is acceptable
             theta0, phi0 = theta(cE, cI, s), phi(f, s)
             Dphi = g @ px - mu * np.sum(ps / s)        # directional derivative of phi
             accepted, add_to_filter = False, False
+
             alpha_max, rejections = alpha_s, []        # rejections: (alpha, reason, theta, phi)
             before = {"E_before": float(E(0)), "theta_before": float(theta0), "phi_before": float(phi0)}
+
             for _ in range(60):
                 ft, cEt, cIt = evaluate(x + alpha_s * px, derivatives=False)
                 st = s + alpha_s * ps
                 theta_t, phi_t = theta(cEt, cIt, st), phi(ft, st)
                 reason = 'nonfinite'
+
                 if np.isfinite(phi_t):
                     # (a) not dominated by any filter pair (Sec. 15.4)
                     in_filter = all(theta_t < tj or phi_t < pj for tj, pj in filt)
@@ -346,21 +351,23 @@ def interior_point_filter(prob, x0, s0=None,
                                                   or phi_t <= phi0 - gamma_phi * theta0)
                         add_to_filter = accepted
                         reason = 'filter' if not in_filter else 'insufficient'
+
                 if accepted:
                     break
                 rejections.append((float(alpha_s), reason, float(theta_t), float(phi_t)))
                 alpha_s *= 0.5
             if not accepted:
-                status = "line_search_failure"         # a full filter method calls feasibility restoration here
+                status = "line_search_failure"        
                 break
             if add_to_filter:
                 filt.append(((1 - gamma_theta) * theta0, phi0 - gamma_phi * theta0))
 
             # Update (19.28)
-            # (if y blows up when alpha_s is tiny, try y + alpha_s * py instead, as IPOPT does)
             x, s = x + alpha_s * px, s + alpha_s * ps
             y, z = y + alpha_z * py, z + alpha_z * pz
             f, g, cE, AE, cI, AI = evaluate(x)
+
+            # For the analysis, record as much as we can
             history.append({"iteration": k, "f": f, "E": E(0), "mu": mu, "filter_size": len(filt),
                             "step_type": "h" if add_to_filter else "f",
                             "alpha_s_max": alpha_max, "alpha_s": alpha_s, "alpha_z": alpha_z,
@@ -375,9 +382,12 @@ def interior_point_filter(prob, x0, s0=None,
                 history[-1]["x"] = x.copy()
             k += 1
 
+        # update mu
         mu = max(sigma * mu, eps_tol / 10)             # decrease barrier parameter
 
     if E(0) <= eps_tol:
         status = "optimal"
-    return {"x": x, "f": f, "y": y, "z": z, "s": s, "success": status == "optimal",
-            "status": status, "iterations": k, "E": E(0), "history": history}
+    return {"x": x, "f": f, "y": y, "z": z, "s": s, 
+            "success": status == "optimal",
+            "status": status, "iterations": k, 
+            "E": E(0), "history": history}

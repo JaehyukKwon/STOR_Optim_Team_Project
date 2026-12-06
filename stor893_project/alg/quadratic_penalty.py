@@ -5,9 +5,7 @@ from alg.common import budget_left, counts_snapshot
 
 
 class Q_subproblem(AL_subproblem):
-    """Quadratic penalty (17.1) for  c_E = 0, c_I >= 0  (bounds are rows of c_I):
-        Q(x; mu) = f(x) + mu/2 ||c_E(x)||^2 + mu/2 ||min(c_I(x), 0)||^2.
-    This is exactly the augmented Lagrangian with lam = 0, so the gradient and
+    """QP subproblem is exactly the augmented Lagrangian with lam = 0, so the gradient and
     Hessian-vector product are inherited from AL_subproblem."""
 
     def __init__(self, G, mu):
@@ -18,6 +16,7 @@ def quadratic_penalty_method(prob, x0, epsilong, epsilonc, rho_cg, delta_hat, de
                              mu0=1.0, mu_ratio=10.0, maxit=50, subprob_solver='CG',
                              maxinnergradevals=1000, mu_max=1e8, max_grad_evals=100000, store_x=False, verbose=True):
     """Framework 17.1 for  cl <= c(x) <= cu, xl <= x <= xu.
+    Based on HW3, adjusted to accept the general constraints
 
     Returns a dict with x, y (multipliers on the rows of r, see GeneralConstraints), f, success,
     status, iterations (outer), work (gradients + Hessian-vector products),

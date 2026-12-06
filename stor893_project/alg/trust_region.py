@@ -1,18 +1,8 @@
 import numpy as np
 
-# Both solvers accept an optional `log` list. If given, one dict per TR iteration is appended:
-#   delta      trust-region radius used for this step
-#   p_norm     ||p|| of the proposed step;  boundary: True if p hits the TR boundary
-#   rho        actual / predicted reduction (ared / pred);  accepted: rho > eta
-#   step_norm  ||x_{k+1} - x_k||  (= p_norm if accepted, 0 otherwise)
-#   ng         ||g|| at the current x;  cnt: cumulative work (gradients + Hessian-vector products)
-#   x          current x (only if store_x=True)
-# Both stop early when delta <= 1e-15 max(1, ||x||): steps that small are lost to round-off
-# (this happens with large penalty parameters, where rho becomes pure noise).
-# TR_CG also logs cg_iters and cg_exit ('converged', 'boundary', 'neg_curvature', 'max_iter', 'zero').
-
 
 # Basic Trust-Region method (based on Algorithm 4.1 of Numerical Optimization)
+# This one is not used in the project, but is from Homework 1. 
 def TR_Cauchy(prob, x0, epsilon, delta_hat, delta0, eta, maxit, log=None, store_x=False):
     cnt = 0
     x = x0
